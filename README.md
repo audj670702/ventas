@@ -1,7 +1,7 @@
-# SCaD VENTAS
+# SCaD VENTAS · Cliente web
 
-Cliente PWA de VENTAS · v0.1.0 en desarrollo.
+APP `VEN` · v0.1.0 en desarrollo. Dominio previsto: `ventas.scad.mx`.
 
-Dominio previsto: `ventas.scad.mx`. APP `VEN`.
+Primera interfaz conectada a los contratos HTTP de Wix y al registro/autenticación SYS. No hay datos de demostración ni pagos. El servicio requiere habilitar la APP tras completar integración y autorización de publicación. No usar como producción antes de validación; manifiesto y distribución PWA común pendientes.
 
-Cliente comercial conectado a servicios de SCaD. No contiene datos de clientes, código interno de Wix ni credenciales. El despliegue se realizará únicamente después de validar la integración.
+No contiene datos privados, credenciales ni lógica de autorización de backend.
