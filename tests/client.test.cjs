@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const code=fs.readFileSync(__dirname+'/../app.js','utf8').replace(/\bboot\(\);\s*$/,'');
 const css=fs.readFileSync(__dirname+'/../styles.css','utf8'),idx=fs.readFileSync(__dirname+'/../index.html','utf8');
-const item={id:'p1',titulo:'Artículo de prueba',tipo:'PRODUCTO',descripcion:'Descripción completa de prueba',precioCentavos:10000,existencia:10,activo:true},item2={...item,id:'p2',titulo:'Segundo artículo'};
+const item={id:'p1',titulo:'Artículo de prueba',tipo:'PRODUCTO',descripcion:'**Artículo de prueba**\n\nDescripción completa de prueba\n\n**Información nutricional:**\n- Proteína: 30 g\n<script>no ejecutar</script>',precioCentavos:10000,existencia:10,activo:true},item2={...item,id:'p2',titulo:'Segundo artículo'};
 let favoriteIds=new Set(),calls=[];
 const delivery={modalidad:'RECOLECCION',fecha:'2027-01-04',hora:'10:00',zonaHoraria:'America/Mexico_City',tarifaCentavos:0,requiereConfirmacion:true,lugar:{nombre:'Local de prueba',direccion:'Dirección simulada'}},slot={hora:'10:00',entrega:delivery,totalCentavos:10000};
 async function make(token,eo='EO021'){
@@ -9,7 +9,7 @@ async function make(token,eo='EO021'){
   loc.assign=u=>destination=u;
   const storage=new Map(),nodes=new Map(),cls=()=>({toggle(){},add(){},remove(){}});
   const get=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',hidden:false,innerHTML:'',style:{},classList:cls(),setAttribute(){},removeAttribute(){},close(){this.open=false},showModal(){this.open=true}});return nodes.get(id)};
-  const document={querySelector:get,querySelectorAll:()=>[]};
+  const document={querySelector:get,querySelectorAll:()=>[],documentElement:{clientWidth:1000}};
   const fetch=async (url,opts)=>{const u=new URL(url),p=u.pathname.split('/').pop();let status=200,data;
     if(p==='venTiendas')data=[{codigoEO:'EO021',nombre:'MR. LEAN MEALS'},{codigoEO:'EO022',nombre:'Otro'}];
     if(p==='venCatalogo')data={codigoEO:'EO021',config:{nombreComercial:'MR. LEAN MEALS',logoUrl:'https://example.org/logo.png',pedidosHabilitados:true},items:[item,item2]};
@@ -23,16 +23,16 @@ async function make(token,eo='EO021'){
     if(p==='venLiberarEntrega')data={liberada:true};
 
     return {ok:status===200,status,json:async()=>status===200?{ok:true,data}:{ok:false,code:'EO_MISMATCH',mensaje:'Otra EO'}}};
-  const context={document,URL,URLSearchParams,Intl,location:loc,history:{replaceState(){}},sessionStorage:{setItem:(k,v)=>storage.set(k,v),getItem:k=>storage.get(k)||null,removeItem:k=>storage.delete(k)},fetch,crypto:require('node:crypto').webcrypto,setTimeout:()=>0,clearTimeout:()=>{},console};
-  vm.createContext(context);vm.runInContext(code+'\n;globalThis.test={boot,cards,openDetail,setFavorite,setView,searchCatalog,toggleFavorite,canOperate,identity:()=>identity,eo:()=>eo,add,showCart,startCheckout,modeChanged,querySlots,showQuote,reserveSlot,submitOrder,cartCount};',context);
+  const context={document,URL,URLSearchParams,Intl,location:loc,history:{replaceState(){}},sessionStorage:{setItem:(k,v)=>storage.set(k,v),getItem:k=>storage.get(k)||null,removeItem:k=>storage.delete(k)},fetch,crypto:require('node:crypto').webcrypto,setTimeout:()=>0,clearTimeout:()=>{},window:{innerHeight:700,addEventListener(){},removeEventListener(){}},console};
+  vm.createContext(context);vm.runInContext(code+'\n;globalThis.test={boot,cards,openDetail,articleDescription,descriptionMarkup,descriptionButton,openDescription,closeDescription,setFavorite,setView,searchCatalog,toggleFavorite,canOperate,identity:()=>identity,eo:()=>eo,add,showCart,startCheckout,modeChanged,querySlots,showQuote,reserveSlot,submitOrder,cartCount};',context);
   await context.test.boot();return {t:context.test,get,storage,destination:()=>destination};
 }
 (async()=>{
 assert(/\.photo \.favorite\{position:absolute;right:8px;top:8px/.test(css));
 assert(/id="adminPanel" hidden>Panel<\/button>/.test(idx));
 let x=await make('');assert.equal(x.get('#brandName').textContent,'MR. LEAN MEALS');assert.equal(x.get('#brandLogo').src,'https://example.org/logo.png');assert.equal(x.get('#adminPanel').hidden,true);
-assert(!x.get('#app').innerHTML.includes('<select'));assert(!x.get('#app').innerHTML.includes('class="hero"'));assert(x.t.cards().includes('class="description"'));assert(x.t.cards().includes('♡'));assert(x.t.cards().includes('data-id="p1"'));
-x.t.openDetail('p1');assert(x.get('#modal').innerHTML.includes(item.descripcion));await x.t.toggleFavorite('p1');assert(x.destination().includes('/sys-autenticacion?'));assert(x.destination().includes('EO021'));
+assert(!x.get('#app').innerHTML.includes('<select'));assert(!x.get('#app').innerHTML.includes('class="hero"'));assert(x.t.cards().includes('class="description"'));assert(x.t.cards().includes('aria-haspopup="dialog"'));assert(x.t.cards().includes('Descripción completa de prueba'));assert(!x.t.descriptionButton(item).includes('**Artículo de prueba**'));assert(!x.t.descriptionButton(item).includes('Información nutricional'));assert(x.t.articleDescription(item).startsWith('Descripción completa'));assert(x.t.articleDescription({...item,descripcion:'Texto sin encabezado'}).includes('Texto sin encabezado'));assert(!x.t.descriptionButton({...item,descripcion:''}).includes('<button'));assert(x.t.descriptionMarkup(item.descripcion).includes('<strong>Información nutricional:</strong>'));assert(x.t.descriptionMarkup(item.descripcion).includes('&lt;script&gt;'));assert(/id="descriptionModal" aria-labelledby="descriptionTitle"/.test(idx));assert(x.t.cards().includes('♡'));assert(x.t.cards().includes('data-id="p1"'));
+const d=x.get('#descriptionModal');d.getBoundingClientRect=()=>({width:400,height:300});const attrs={};const trigger={setAttribute:(k,v)=>attrs[k]=v,closest:()=>({getBoundingClientRect:()=>({left:800,top:500,width:180})})};x.t.openDescription('p1',trigger);assert(d.open);assert.equal(attrs['aria-expanded'],'true');assert.equal(d.style.left,'588px');assert.equal(d.style.top,'388px');assert(d.innerHTML.includes('Descripción completa de prueba'));assert(d.innerHTML.includes('<strong>Información nutricional:</strong>'));assert(d.innerHTML.includes('&lt;script&gt;no ejecutar&lt;/script&gt;'));assert(!x.get('#modal').open);x.t.closeDescription();assert(!d.open);assert.equal(attrs['aria-expanded'],'false');x.t.openDetail('p1');assert(x.get('#modal').innerHTML.includes('Descripción completa de prueba'));await x.t.toggleFavorite('p1');assert(x.destination().includes('/sys-autenticacion?'));assert(x.destination().includes('EO021'));
 x=await make('usu');assert.equal(x.get('#adminPanel').hidden,true);await x.t.setFavorite('p1',true);assert(favoriteIds.has('p1'));assert(x.t.cards().includes('♥'));
 x.t.setView(true);assert(!x.t.cards().includes('Segundo artículo'));x.t.searchCatalog('Segundo');assert(x.t.cards().includes('No hay favoritos'));x.t.searchCatalog('');x.t.setView(false);assert(x.t.cards().includes('Segundo artículo'));
 x=await make('usu');assert(x.t.cards().includes('♥'));await x.t.setFavorite('p1',false);assert(!favoriteIds.has('p1'));

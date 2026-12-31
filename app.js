@@ -1,4 +1,4 @@
-// SCaD VENTAS · PWA cliente · v0.1.4-dev · checkout con entrega
+// SCaD VENTAS · PWA cliente · v0.1.5-dev · descripción de catálogo anclada
 'use strict';
 const BASE='https://www.scad.mx/_functions/',APP='VEN',$=s=>document.querySelector(s),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),money=n=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(n/100);
 const q=new URL(location.href),fragment=new URLSearchParams(q.hash.slice(1));let token=fragment.get('t')||sessionStorage.getItem('scad_ven_token')||'';
@@ -70,15 +70,16 @@ async function loadCatalog(code){
     }catch{sessionStorage.removeItem('scad_ven_pending_favorite')}
   }catch(e){syncIdentity();error(e)}
 }
-function go(p){page=p;for(const b of document.querySelectorAll('[data-page]'))b.classList.toggle('sel',b.dataset.page===p);if(p==='pedidos')return orders();render()}
+function go(p){closeDescription();page=p;for(const b of document.querySelectorAll('[data-page]'))b.classList.toggle('sel',b.dataset.page===p);if(p==='pedidos')return orders();render()}
 function render(){
+  closeDescription();
   if(page==='cuenta')return account();
   if(page!=='catalogo')return;
   if(!catalog){$('#app').innerHTML='<div class="empty">Abre el enlace de tu comercio para consultar su catálogo.</div>';return}
   $('#app').innerHTML='<div class="catalog-tools"><input type="search" placeholder="Buscar productos o servicios" aria-label="Buscar productos o servicios" value="'+esc(filter)+'" oninput="searchCatalog(this.value)"><div class="catalog-filter" role="group" aria-label="Filtro de catálogo"><button id="allProducts" onclick="setView(false)" aria-pressed="'+(!vistaFavoritos)+'" class="'+(!vistaFavoritos?'sel':'')+'">Todos</button><button id="onlyFavorites" onclick="setView(true)" aria-pressed="'+vistaFavoritos+'" class="'+(vistaFavoritos?'sel':'')+'">Favoritos</button></div></div><div id="cards" class="grid">'+cards()+'</div>';
 }
 function searchCatalog(s){filter=s;refreshCards()}
-function refreshCards(){if($('#cards'))$('#cards').innerHTML=cards()}
+function refreshCards(){closeDescription();if($('#cards'))$('#cards').innerHTML=cards()}
 function setView(solo){
   if(solo&&!canOperate()){
     if(eo)sessionStorage.setItem('scad_ven_pending_favorite',JSON.stringify({eo,vista:true}));
@@ -92,16 +93,65 @@ function favoriteButton(p){
   const on=favoritos.has(p.id),label=(on?'Quitar de favoritos: ':'Marcar favorito: ')+p.titulo;
   return '<button type="button" class="favorite '+(on?'on':'')+'" aria-pressed="'+on+'" aria-label="'+esc(label)+'" title="'+esc(label)+'" data-id="'+esc(p.id)+'" onclick="toggleFavorite(this.dataset.id)" '+(favoritosBusy.has(p.id)?'disabled':'')+'>'+(on?'♥':'♡')+'</button>';
 }
+// El título ya aparece en la tarjeta. Omitir exclusivamente una primera línea idéntica,
+// incluso si el administrador la copió con negritas Markdown. No alterar el registro CMS.
+function articleDescription(p){
+  const original=String(p.descripcion??'').trim(),lines=original.split(/\r?\n/);
+  const first=lines[0].trim().replace(/^\*\*(.+)\*\*$/,'$1').trim();
+  const normalize=t=>String(t??'').trim().replace(/\s+/g,' ').toLocaleUpperCase('es-MX');
+  if(normalize(first)===normalize(p.titulo))lines.shift();
+  return lines.join('\n').trim();
+}
+function descriptionMarkup(value){
+  // Solo negritas simples; todos los caracteres HTML de origen se escapan.
+  return esc(value).replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>');
+}
+function descriptionButton(p){
+  const d=articleDescription(p);
+  if(!d)return '<span class="description-empty" aria-hidden="true"></span>';
+  const firstLine=d.split(/\r?\n/).find(line=>line.trim())||'';
+  return '<button type="button" class="description" data-id="'+esc(p.id)+'" aria-haspopup="dialog" aria-expanded="false" aria-controls="descriptionModal" aria-label="Leer descripción completa de '+esc(p.titulo)+'" onclick="openDescription(this.dataset.id,this)"><span class="description-preview">'+descriptionMarkup(firstLine)+'</span><span class="description-chevron" aria-hidden="true">›</span></button>';
+}
+let descriptionTrigger=null;
+function placeDescription(){
+  const d=$('#descriptionModal'),anchor=descriptionTrigger?.closest('.card');
+  if(!d.open||!anchor)return;
+  const card=anchor.getBoundingClientRect(),box=d.getBoundingClientRect(),pad=12;
+  const vw=document.documentElement.clientWidth,vh=window.innerHeight;
+  const left=Math.max(pad,Math.min(card.left+(card.width-box.width)/2,vw-box.width-pad));
+  const top=Math.max(pad,Math.min(card.top+8,vh-box.height-pad));
+  d.style.left=left+'px';d.style.top=top+'px';
+}
+function openDescription(id,trigger){
+  const p=catalog?.items.find(x=>x.id===id),d=$('#descriptionModal');
+  if(!p||!articleDescription(p)||!trigger||d.open)return;
+  descriptionTrigger=trigger;trigger.setAttribute('aria-expanded','true');
+  d.innerHTML='<div class="description-head"><h2 id="descriptionTitle">'+esc(p.titulo)+'</h2><button type="button" class="description-close" aria-label="Cerrar descripción" onclick="closeDescription()" autofocus>×</button></div><div class="description-content" tabindex="0" role="region" aria-label="Descripción completa">'+descriptionMarkup(articleDescription(p))+'</div>';
+  d.showModal();placeDescription();
+}
+function closeDescription(){
+  const d=$('#descriptionModal');
+  if(d?.open)d.close();
+  if(descriptionTrigger){descriptionTrigger.setAttribute('aria-expanded','false');descriptionTrigger=null;}
+}
+const descriptionDialog=$('#descriptionModal');
+descriptionDialog.onclose=()=>{if(!descriptionDialog.open&&descriptionTrigger){descriptionTrigger.setAttribute('aria-expanded','false');descriptionTrigger=null;}};
+descriptionDialog.onclick=e=>{
+  if(e.target!==descriptionDialog)return;
+  const r=descriptionDialog.getBoundingClientRect();
+  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeDescription();
+};
+if(typeof window!=='undefined'){window.addEventListener('resize',placeDescription);window.addEventListener('scroll',placeDescription,{passive:true});}
 function cards(){
   const items=(catalog?.items||[]).filter(p=>(!vistaFavoritos||favoritos.has(p.id))&&[p.titulo,p.descripcion,p.tipo].join(' ').toLowerCase().includes(filter.toLowerCase()));
   return items.length?items.map(p=>{
     const unavailable=!catalog.config.pedidosHabilitados||p.tipo==='PRODUCTO'&&p.existencia<=0;
-    return '<article class="card"><div class="photo">'+(p.imagenUrl?'<img loading="lazy" alt="'+esc(p.titulo)+'" src="'+esc(p.imagenUrl)+'">':esc(p.tipo==='SERVICIO'?'Servicio':'Producto'))+favoriteButton(p)+'</div><div class="body"><h3><button type="button" class="product-title" data-id="'+esc(p.id)+'" onclick="openDetail(this.dataset.id)" title="Ver detalle">'+esc(p.titulo)+'</button></h3><p class="description">'+esc(p.descripcion)+'</p><div><span class="price">'+money(p.precioCentavos)+'</span>'+(p.precioAnteriorCentavos>p.precioCentavos?'<span class="old">'+money(p.precioAnteriorCentavos)+'</span>':'')+'</div><button '+(unavailable?'disabled':'')+' data-id="'+esc(p.id)+'" onclick="add(this.dataset.id)">'+(!catalog.config.pedidosHabilitados?'Pedidos no habilitados':p.tipo==='PRODUCTO'&&p.existencia<=0?'Sin disponibilidad':(canOperate()?'+ Agregar al carrito':'Ingresar / registrarme'))+'</button></div></article>'
+    return '<article class="card"><div class="photo">'+(p.imagenUrl?'<img loading="lazy" alt="'+esc(p.titulo)+'" src="'+esc(p.imagenUrl)+'">':esc(p.tipo==='SERVICIO'?'Servicio':'Producto'))+favoriteButton(p)+'</div><div class="body"><h3><button type="button" class="product-title" data-id="'+esc(p.id)+'" onclick="openDetail(this.dataset.id)" title="Ver detalle">'+esc(p.titulo)+'</button></h3>'+descriptionButton(p)+'<div><span class="price">'+money(p.precioCentavos)+'</span>'+(p.precioAnteriorCentavos>p.precioCentavos?'<span class="old">'+money(p.precioAnteriorCentavos)+'</span>':'')+'</div><button '+(unavailable?'disabled':'')+' data-id="'+esc(p.id)+'" onclick="add(this.dataset.id)">'+(!catalog.config.pedidosHabilitados?'Pedidos no habilitados':p.tipo==='PRODUCTO'&&p.existencia<=0?'Sin disponibilidad':(canOperate()?'+ Agregar al carrito':'Ingresar / registrarme'))+'</button></div></article>'
   }).join(''):'<div class="empty" style="grid-column:1/-1">'+(vistaFavoritos?'No hay favoritos que coincidan.':filter?'No hay artículos que coincidan.':'No hay artículos disponibles.')+'</div>';
 }
 function openDetail(id){
   const p=catalog?.items.find(x=>x.id===id);if(!p)return;
-  $('#modal').innerHTML='<div class="row"><h2>'+esc(p.titulo)+'</h2><button class="secondary" onclick="closeCart()">Cerrar</button></div>'+(p.imagenUrl?'<img class="detail-image" alt="'+esc(p.titulo)+'" src="'+esc(p.imagenUrl)+'">':'')+'<p class="detail-description">'+esc(p.descripcion)+'</p><div class="detail-price"><strong>'+money(p.precioCentavos)+'</strong></div>';
+  $('#modal').innerHTML='<div class="row"><h2>'+esc(p.titulo)+'</h2><button class="secondary" onclick="closeCart()">Cerrar</button></div>'+(p.imagenUrl?'<img class="detail-image" alt="'+esc(p.titulo)+'" src="'+esc(p.imagenUrl)+'">':'')+'<p class="detail-description">'+descriptionMarkup(articleDescription(p))+'</p><div class="detail-price"><strong>'+money(p.precioCentavos)+'</strong></div>';
   if(!$('#modal').open)$('#modal').showModal();
 }
 async function toggleFavorite(id){
