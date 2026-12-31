@@ -1,4 +1,4 @@
-// SCaD VENTAS · PWA cliente · v0.1.3 · identidad EO, favoritos y acceso ADM
+// SCaD VENTAS · PWA cliente · v0.1.4-dev · checkout con entrega
 'use strict';
 const BASE='https://www.scad.mx/_functions/',APP='VEN',$=s=>document.querySelector(s),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),money=n=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(n/100);
 const q=new URL(location.href),fragment=new URLSearchParams(q.hash.slice(1));let token=fragment.get('t')||sessionStorage.getItem('scad_ven_token')||'';
@@ -7,7 +7,7 @@ if(q.searchParams.get('logoutDone')==='1'){token='';sessionStorage.removeItem('s
 let eo=q.searchParams.get('eo')||'',identity=null,catalog=null,page='catalogo',cart={},filter='',vistaFavoritos=false,favoritos=new Set(),favoritosBusy=new Set(),requestId=null,busy=false,toastTimer;
 async function api(path,body,auth=false){const headers={Accept:'application/json'};if(body)headers['Content-Type']='application/json';if(auth&&token)headers.Authorization='Bearer '+token;let r;try{r=await fetch(BASE+path,{method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,cache:'no-store'});}catch{throw Error('No se pudo conectar con SCaD.');}let j;try{j=await r.json()}catch{throw Error('VENTAS aún no está disponible en el servidor.');}if(!r.ok||!j.ok){const e=Error(j.mensaje||'La operación no está disponible.');e.code=j.code;e.status=r.status;throw e;}return j.data;}
 function toast(t){$('#toast').textContent=t;$('#toast').style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').style.display='none',3600)}
-function login(logout=false){if(!eo){toast('Abre el enlace de tu comercio.');return;}if(!logout&&eo&&cartCount())sessionStorage.setItem('scad_ven_pending_cart',JSON.stringify({eo,cart}));else sessionStorage.removeItem('scad_ven_pending_cart');const ret=new URL(location.origin+'/');if(eo)ret.searchParams.set('eo',eo);const u=new URL('https://www.scad.mx/sys-autenticacion');u.searchParams.set('app',APP);u.searchParams.set('returnUrl',ret.href);if(logout){sessionStorage.removeItem('scad_ven_pending_favorite');sessionStorage.removeItem('scad_ven_token');u.searchParams.set('logout','1')}location.assign(u.href)}
+function login(logout=false){if(!eo){toast('Abre el enlace de tu comercio.');return;}if(!logout&&eo&&cartCount())sessionStorage.setItem('scad_ven_pending_cart',JSON.stringify({eo,cart}));else sessionStorage.removeItem('scad_ven_pending_cart');const ret=new URL(location.origin+'/');if(eo)ret.searchParams.set('eo',eo);const u=new URL('https://www.scad.mx/sys-autenticacion');u.searchParams.set('app',APP);u.searchParams.set('returnUrl',ret.href);if(logout){sessionStorage.removeItem('scad_ven_pending_favorite');sessionStorage.removeItem('scad_ven_token');sessionStorage.removeItem('scad_ven_hold');u.searchParams.set('logout','1')}location.assign(u.href)}
 $('#identity').onclick=()=>identity?go('cuenta'):login();
 for(const b of document.querySelectorAll('nav [data-page]'))b.onclick=()=>go(b.dataset.page);
 $('#cart').onclick=showCart;
@@ -16,7 +16,7 @@ const canOperate=()=>Boolean(identity&&eo&&identity.codigoEO===eo);
 function requireUSU(){if(canOperate())return true;if(!eo){toast('Abre el enlace de tu comercio.');return false;}toast('Regístrate o inicia sesión en este comercio mediante SYS.');login();return false}
 const cartCount=()=>Object.values(cart).reduce((a,b)=>a+b,0),cartTotal=()=>Object.entries(cart).reduce((a,[id,n])=>a+(catalog?.items.find(x=>x.id===id)?.precioCentavos||0)*n,0);
 function count(){$('#count').textContent=cartCount()}
-function closeCart(){$('#modal').close()}
+function closeCart(){if(busy)return;checkoutOpen=false;mapNonce='';if(mapListener){window.removeEventListener('message',mapListener);mapListener=null;}$('#modal').close()}
 function error(e){$('#app').innerHTML='<div class="error">'+esc(e.message)+'</div><button style="margin-top:13px" onclick="boot()">Reintentar</button>'}
 function syncIdentity(){
   $('#identity').textContent=identity?identity.nombre||'Mi cuenta':'Ingresar / registrarme';
@@ -59,6 +59,7 @@ async function loadCatalog(code){
     }catch{sessionStorage.removeItem('scad_ven_pending_cart')}
     const u=new URL(location.href);u.searchParams.set('eo',eo);history.replaceState(null,'',u.pathname+u.search);
     syncIdentity();render();
+    try{const pending=JSON.parse(sessionStorage.getItem('scad_ven_hold')||'null');if(canOperate()&&pending?.eo===eo&&pending?.requestId&&pending?.reservaId){requestId=pending.requestId;hold={reservaId:pending.reservaId,recovered:true};}}catch{sessionStorage.removeItem('scad_ven_hold')}
     try{
       const pending=JSON.parse(sessionStorage.getItem('scad_ven_pending_favorite')||'null');
       if(canOperate()&&pending?.eo===eo){
@@ -120,10 +121,138 @@ async function setFavorite(id,marcado){
   }catch(e){if(e.status===401||e.status===403){token='';identity=null;favoritos.clear();vistaFavoritos=false;sessionStorage.removeItem('scad_ven_token');syncIdentity();render()}toast(e.message)}
   finally{favoritosBusy.delete(id);refreshCards()}
 }
-function add(id){if(!requireUSU())return;const p=catalog?.items.find(p=>p.id===id);if(!p||!catalog.config.pedidosHabilitados||!p.activo)return;let n=(cart[id]||0)+1;if(n>100||p.tipo==='PRODUCTO'&&n>p.existencia)return toast('Disponibilidad indicativa insuficiente.');cart[id]=n;requestId=null;count();toast('Artículo agregado')}
-function qty(id,delta){if(!requireUSU())return;let n=(cart[id]||0)+delta;if(n<=0)delete cart[id];else{const p=catalog.items.find(p=>p.id===id);if(n>100||p.tipo==='PRODUCTO'&&n>p.existencia)return toast('Disponibilidad insuficiente.');cart[id]=n}requestId=null;count();showCart()}
-function showCart(){if(!requireUSU())return;const lines=Object.entries(cart).map(([id,n])=>[catalog?.items.find(p=>p.id===id),n]).filter(([p])=>p);$('#modal').innerHTML='<div class="row"><h2>Mi carrito</h2><button class="secondary" onclick="closeCart()">Cerrar</button></div>'+(lines.length?lines.map(([p,n])=>'<div class="line"><div><b>'+esc(p.titulo)+'</b><br>'+money(p.precioCentavos)+'</div><div class="qty"><button onclick="qty(\''+p.id+'\',-1)">−</button><b>'+n+'</b><button onclick="qty(\''+p.id+'\',1)">+</button></div><strong>'+money(p.precioCentavos*n)+'</strong></div>').join('')+'<p style="margin-top:15px"><strong>Total indicativo: '+money(cartTotal())+'</strong></p><p class="note" style="margin-top:12px">Solicitud de pedido sin cargos ni reserva de existencia. El comercio confirmará disponibilidad.</p><div class="actions"><select id="modalidad"><option value="RECOLECCION">Recolección</option><option value="ENTREGA">Entrega a convenir</option></select><button onclick="submitOrder()" '+(busy?'disabled':'')+'>'+ (identity?'Solicitar pedido':'Ingresar para pedir')+'</button></div>':'<div class="empty">Carrito vacío.</div>');if(!$('#modal').open)$('#modal').showModal()}
-async function submitOrder(){if(!requireUSU())return;if(busy||!cartCount())return;busy=true;const modalidad=$('#modalidad').value;try{requestId=requestId||crypto.randomUUID();const o=await api('venCrearPedido',{codigoEO:eo,requestId,modalidad,lineas:Object.entries(cart).map(([id,cantidad])=>({id,cantidad}))},true);cart={};requestId=null;count();closeCart();go('pedidos');toast('Solicitud '+o.folio+' registrada.')}catch(e){toast(e.message)}finally{busy=false}}
-async function orders(){if(!canOperate()){$('#app').innerHTML='<h1>Mis pedidos</h1><div class="empty">Inicia sesión o regístrate mediante SYS para continuar.</div><button style="margin-top:12px" onclick="login()">Ingresar / registrarme</button>';return;}$('#app').innerHTML='<p class="note">Consultando pedidos…</p>';try{const os=await api('venPedidos',null,true);if(page!=='pedidos')return;$('#app').innerHTML='<h1>Mis pedidos</h1>'+(os.length?os.map(o=>'<section class="panel"><div class="row"><b>'+esc(o.folio)+'</b><span class="badge">'+esc(o.estado)+'</span></div>'+o.lineas.map(l=>'<div class="line"><span>'+l.cantidad+' × '+esc(l.titulo)+'</span><b>'+money(l.importeCentavos)+'</b></div>').join('')+'<p style="margin-top:13px"><b>Total: '+money(o.totalCentavos)+'</b> · '+esc(o.modalidad)+'</p></section>').join(''):'<div class="empty">Sin pedidos registrados.</div>')}catch(e){error(e)}}
+function add(id){if(!requireUSU()||busy)return;if(hold)return toast('Confirma o cambia la reserva en tu carrito.');const p=catalog?.items.find(p=>p.id===id);if(!p||!catalog.config.pedidosHabilitados||!p.activo)return;let n=(cart[id]||0)+1;if(n>100||p.tipo==='PRODUCTO'&&n>p.existencia)return toast('Disponibilidad indicativa insuficiente.');cart[id]=n;requestId=null;count();toast('Artículo agregado')}
+function qty(id,delta){if(!requireUSU()||busy||hold)return;let n=(cart[id]||0)+delta;if(n<=0)delete cart[id];else{const p=catalog.items.find(p=>p.id===id);if(n>100||p.tipo==='PRODUCTO'&&n>p.existencia)return toast('Disponibilidad insuficiente.');cart[id]=n}requestId=null;count();showCart()}
+const modalidades={RECOLECCION:'Recolección',ENTREGA:'Entrega a domicilio',SERVICIO_PRESENCIAL:'Servicio presencial',SERVICIO_DOMICILIO:'Servicio a domicilio',SERVICIO_VIRTUAL:'Servicio virtual'};
+let checkout=null,hold=null,mapNonce='',mapListener=null,checkoutOpen=false;
+const cartLines=()=>Object.entries(cart).map(([id,cantidad])=>({id,cantidad}));
+const fmtTime=(iso,z)=>new Intl.DateTimeFormat('es-MX',{timeZone:z,hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(iso));
+function deliverySummary(e){if(!e)return '';return '<p class="delivery-summary"><b>'+esc(modalidades[e.modalidad]||e.modalidad)+'</b> · '+esc(e.fecha)+' · '+esc(e.hora)+' ('+esc(e.zonaHoraria)+')'+(e.lugar?'<br>'+esc(e.lugar.nombre||'')+' '+esc(e.lugar.direccion):'')+'</p>'; }
+function showCart(){
+  if(!requireUSU()||busy)return;checkoutOpen=true;
+  if(hold){if(hold.recovered){recoverHold();return;}renderHold();return;}
+  checkout=null;requestId=null;
+  const lines=Object.entries(cart).map(([id,n])=>[catalog?.items.find(p=>p.id===id),n]).filter(([p])=>p);
+  $('#modal').innerHTML='<div class="row"><h2>Mi carrito</h2><button class="secondary" onclick="closeCart()">Cerrar</button></div>'+(lines.length?lines.map(([p,n])=>'<div class="line"><div><b>'+esc(p.titulo)+'</b><br>'+money(p.precioCentavos)+'</div><div class="qty"><button data-id="'+esc(p.id)+'" onclick="qty(this.dataset.id,-1)">−</button><b>'+n+'</b><button data-id="'+esc(p.id)+'" onclick="qty(this.dataset.id,1)">+</button></div><strong>'+money(p.precioCentavos*n)+'</strong></div>').join('')+'<p style="margin-top:15px"><strong>Subtotal indicativo: '+money(cartTotal())+'</strong></p><div id="checkout" class="checkout"><button onclick="startCheckout()">Seleccionar entrega</button></div>':'<div class="empty">Carrito vacío.</div>');
+  if(!$('#modal').open)$('#modal').showModal();
+}
+function checkoutStatus(t){const n=$('#checkout-status');if(n)n.textContent=t;}
+async function startCheckout(){
+  if(!requireUSU()||busy||!cartCount())return;
+  busy=true;$('#checkout').innerHTML='<p class="note">Consultando modalidades…</p>';
+  try{checkout={options:await api('venEntregaOpciones',{codigoEO:eo,lineas:cartLines()},true)};renderDelivery();}
+  catch(e){$('#checkout').innerHTML='<p class="error">'+esc(e.message)+'</p><button onclick="startCheckout()">Reintentar</button>';}
+  finally{busy=false;}
+}
+function renderDelivery(){
+  const o=checkout.options;
+  if(!o.modalidades.length){$('#checkout').innerHTML='<p class="note">El comercio aún no ha habilitado modalidades de entrega para estos artículos.</p>';return;}
+  $('#checkout').innerHTML='<h2>Entrega</h2><label>Modalidad<select id="delivery-mode" onchange="modeChanged()"><option value="">Selecciona</option>'+o.modalidades.map(m=>'<option value="'+esc(m)+'">'+esc(modalidades[m])+'</option>').join('')+'</select></label><div id="delivery-location"></div><label>Fecha <input type="date" id="delivery-date" min="'+esc(o.minFecha)+'" max="'+esc(o.maxFecha)+'" onchange="invalidateSlots()"></label><p class="delivery-helper">Horario local: '+esc(o.zonaHoraria)+'</p><button id="query-slots" onclick="querySlots()">Consultar horarios</button><div id="delivery-slots"></div><p id="checkout-status" role="status"></p>';
+  checkout.slots=[];mapNonce='';
+}
+function invalidateSlots(){if(busy||!checkout)return;checkout.slots=[];requestId=null;$('#delivery-slots').innerHTML='';checkoutStatus('');}
+function modeChanged(){
+  if(busy)return;invalidateSlots();mapNonce='';
+  if(mapListener){window.removeEventListener('message',mapListener);mapListener=null;}
+  const m=$('#delivery-mode').value,box=$('#delivery-location');
+  if(['RECOLECCION','SERVICIO_PRESENCIAL'].includes(m)){
+    box.innerHTML='<label>Establecimiento<select id="delivery-place" onchange="placeChanged()"><option value="">Selecciona</option>'+checkout.options.lugares.map(p=>'<option value="'+esc(p.id)+'">'+esc(p.nombre)+' — '+esc(p.direccion)+'</option>').join('')+'</select></label><div id="place-map"></div>';return;
+  }
+  if(!['ENTREGA','SERVICIO_DOMICILIO'].includes(m)){box.innerHTML='';return;}
+  mapNonce=crypto.randomUUID();
+  box.innerHTML='<label>Domicilio<input id="delivery-address" maxlength="300" placeholder="Calle, número, colonia, municipio" oninput="invalidateSlots()"></label><p class="delivery-helper">Marca la ubicación exacta en el mapa.</p><iframe id="delivery-map" title="Seleccionar ubicación de entrega" sandbox="allow-scripts"></iframe><div class="actions map-actions"><button class="secondary" onclick="locateDelivery()">Usar mi ubicación</button></div><div class="delivery-coords"><label>Latitud<input type="number" id="delivery-lat" min="-90" max="90" step="any" oninput="invalidateSlots()"></label><label>Longitud<input type="number" id="delivery-lng" min="-180" max="180" step="any" oninput="invalidateSlots()"></label></div><p class="delivery-helper">También puedes introducir coordenadas manualmente. El mapa externo recibe la zona visualizada, no el domicilio escrito.</p>';
+  const frame=$('#delivery-map'),nonce=mapNonce;
+  mapListener=e=>{
+    if(e.source!==frame.contentWindow||e.origin!=='null'||e.data?.source!=='SCAD_VEN_MAP'||mapNonce!==nonce)return;
+    if(e.data.type==='READY')frame.contentWindow.postMessage({source:'SCAD_VEN_PANEL_MAP',type:'INIT',token:nonce,payload:{point:null,radiusMetros:0}},'*');
+    else if(e.data.token===nonce&&e.data.type==='SELECTED'&&!busy)setPoint(e.data.payload,false);
+  };
+  window.addEventListener('message',mapListener);frame.src='venMapaFrame.html?v=0.1.1';
+}
+function placeChanged(){
+  invalidateSlots();const p=checkout.options.lugares.find(p=>p.id===$('#delivery-place').value);
+  $('#place-map').innerHTML=p?'<a target="_blank" rel="noopener noreferrer" href="https://www.openstreetmap.org/?mlat='+encodeURIComponent(p.latitud)+'&mlon='+encodeURIComponent(p.longitud)+'#map=17/'+encodeURIComponent(p.latitud)+'/'+encodeURIComponent(p.longitud)+'">Ver ubicación en mapa</a>':'';
+}
+function setPoint(p,move){
+  if(!p||!Number.isFinite(p.latitud)||!Number.isFinite(p.longitud)||Math.abs(p.latitud)>90||Math.abs(p.longitud)>180)return;
+  $('#delivery-lat').value=String(p.latitud);$('#delivery-lng').value=String(p.longitud);invalidateSlots();
+  if(move)$('#delivery-map').contentWindow.postMessage({source:'SCAD_VEN_PANEL_MAP',type:'POSITION',token:mapNonce,payload:p},'*');
+}
+function locateDelivery(){
+  if(busy)return;const nonce=mapNonce;
+  if(!navigator.geolocation){checkoutStatus('Geolocalización no disponible. Selecciona el punto en el mapa.');return;}
+  navigator.geolocation.getCurrentPosition(p=>{if(mapNonce===nonce&&!busy)setPoint({latitud:p.coords.latitude,longitud:p.coords.longitude},true)},()=>{if(mapNonce===nonce)checkoutStatus('No se obtuvo ubicación. Selecciona el punto en el mapa.')},{enableHighAccuracy:true,timeout:12000});
+}
+function selection(){
+  const modalidad=$('#delivery-mode').value,fecha=$('#delivery-date').value,s={modalidad,fecha};
+  if(!modalidad||!fecha)throw Error('Selecciona modalidad y fecha.');
+  if(['RECOLECCION','SERVICIO_PRESENCIAL'].includes(modalidad)){s.lugarId=$('#delivery-place').value;if(!s.lugarId)throw Error('Selecciona el establecimiento.');}
+  if(['ENTREGA','SERVICIO_DOMICILIO'].includes(modalidad)){
+    const a=$('#delivery-address').value.trim(),lat=$('#delivery-lat').value,lon=$('#delivery-lng').value;
+    if(!a||lat===''||lon===''||!Number.isFinite(Number(lat))||!Number.isFinite(Number(lon))||Math.abs(Number(lat))>90||Math.abs(Number(lon))>180)throw Error('Indica el domicilio y la ubicación en el mapa.');
+    s.ubicacion={direccion:a,latitud:Number(lat),longitud:Number(lon)};
+  }
+  return s;
+}
+function lockDelivery(locked){for(const n of document.querySelectorAll('#modal input,#modal select,#modal button'))n.disabled=locked;}
+async function querySlots(){
+  if(busy||!checkout)return;
+  let s;try{s=selection();}catch(e){checkoutStatus(e.message);return;}
+  invalidateSlots();busy=true;lockDelivery(true);checkoutStatus('Consultando disponibilidad…');
+  try{const r=await api('venDisponibilidad',{codigoEO:eo,lineas:cartLines(),entrega:s},true);
+    checkout.slots=r.franjas;checkout.selection=s;
+    $('#delivery-slots').innerHTML=r.franjas.length?'<label>Hora disponible<select id="delivery-hour" onchange="requestId=null;showQuote()"><option value="">Selecciona</option>'+r.franjas.map(f=>'<option value="'+esc(f.hora)+'">'+esc(f.hora)+'</option>').join('')+'</select></label><div id="delivery-quote"></div>':'<p class="note">No hay horarios disponibles para esa fecha y lugar. Prueba otra opción.</p>';
+    checkoutStatus('');
+  }catch(e){checkoutStatus(e.message);}
+  finally{busy=false;lockDelivery(false);}
+}
+function showQuote(){
+  const f=checkout.slots.find(x=>x.hora===$('#delivery-hour').value);
+  $('#delivery-quote').innerHTML=f?'<div class="line"><span>Entrega</span><b>'+money(f.entrega.tarifaCentavos)+'</b></div><div class="line"><strong>Total</strong><b>'+money(f.totalCentavos)+'</b></div><p class="delivery-helper">'+(f.entrega.requiereConfirmacion?'La EO debe confirmar la entrega.':'Confirmación por disponibilidad de agenda.')+' Aún no se realiza ningún cargo.</p><button onclick="reserveSlot()">Reservar horario</button>':'';
+}
+async function reserveSlot(){
+  if(!requireUSU()||busy||!checkout)return;
+  const f=checkout.slots.find(x=>x.hora===$('#delivery-hour').value);
+  if(!f)return;busy=true;lockDelivery(true);checkoutStatus('Reservando horario…');
+  try{
+    requestId=requestId||crypto.randomUUID();
+    hold=await api('venReservarEntrega',{codigoEO:eo,requestId,lineas:cartLines(),entrega:{...checkout.selection,hora:f.hora}},true);
+    sessionStorage.setItem('scad_ven_hold',JSON.stringify({eo,requestId,reservaId:hold.reservaId}));
+    renderHold();
+  }catch(e){checkoutStatus(e.message);if(e.status&&e.status<500&&e.code!=='REINTENTAR'){requestId=null;checkout.slots=[];$('#delivery-slots').innerHTML='';}}
+  finally{busy=false;lockDelivery(false);}
+}
+async function recoverHold(){
+  if(busy||!hold)return;busy=true;
+  $('#modal').innerHTML='<p class="note">Recuperando reserva…</p>';
+  if(!$('#modal').open)$('#modal').showModal();
+  try{
+    const v=await api('venReservaEstado',{codigoEO:eo,requestId,reservaId:hold.reservaId},true);
+    if(v.pedido){hold=null;requestId=null;sessionStorage.removeItem('scad_ven_hold');$('#modal').close();go('pedidos');return;}
+    hold=v;renderHold();
+  }catch(e){
+    if(['RESERVA_VENCIDA','RESERVA','NO_AUTORIZADO','EO_MISMATCH'].includes(e.code)){hold=null;requestId=null;sessionStorage.removeItem('scad_ven_hold');}
+    $('#modal').innerHTML='<p class="error">'+esc(e.message)+'</p><div class="actions"><button class="secondary" onclick="closeCart()">Cerrar</button><button onclick="showCart()">Reintentar</button></div>';
+  }finally{busy=false;}
+}
+function renderHold(){
+  checkoutOpen=true;mapNonce='';if(mapListener){window.removeEventListener('message',mapListener);mapListener=null;}
+  $('#modal').innerHTML='<div class="row"><h2>Confirmar pedido</h2><button class="secondary" onclick="closeCart()">Cerrar</button></div>'+deliverySummary(hold.entrega)+'<div class="line"><span>Subtotal</span><b>'+money(hold.subtotalCentavos)+'</b></div><div class="line"><span>Entrega</span><b>'+money(hold.entrega.tarifaCentavos)+'</b></div><div class="line"><strong>Total</strong><b>'+money(hold.totalCentavos)+'</b></div><p class="note">'+(hold.comprometida?'Horario comprometido. Reintenta registrar el pedido.':'Horario retenido hasta '+esc(fmtTime(hold.expiraUtc,hold.entrega.zonaHoraria))+' (hora de la EO).')+' '+(hold.entrega.requiereConfirmacion?'La EO debe confirmar la entrega.':'Al enviar el pedido se compromete este horario.')+' Sin cobro ni reserva de inventario.</p><p id="checkout-status" role="status"></p><div class="actions">'+(!hold.comprometida?'<button class="secondary" onclick="releaseSlot()">Cambiar entrega</button>':'')+'<button onclick="submitOrder()">Solicitar pedido</button></div>';
+  if(!$('#modal').open)$('#modal').showModal();
+}
+async function releaseSlot(){
+  if(busy||!hold)return;busy=true;lockDelivery(true);
+  try{await api('venLiberarEntrega',{codigoEO:eo,reservaId:hold.reservaId},true);hold=null;requestId=null;sessionStorage.removeItem('scad_ven_hold');}
+  catch(e){checkoutStatus(e.message);}
+  finally{busy=false;lockDelivery(false);if(!hold)showCart();}
+}
+async function submitOrder(){
+  if(!requireUSU()||busy||!hold)return;busy=true;lockDelivery(true);
+  try{const o=await api('venCrearPedido',{codigoEO:eo,requestId,reservaId:hold.reservaId},true);cart={};hold=null;requestId=null;sessionStorage.removeItem('scad_ven_hold');count();$('#modal').close();go('pedidos');toast('Solicitud '+o.folio+' registrada.');}
+  catch(e){checkoutStatus(e.message);if(!e.status||e.status>=500){hold.recovered=true;}}
+  finally{busy=false;lockDelivery(false);}
+}
+async function orders(){if(!canOperate()){$('#app').innerHTML='<h1>Mis pedidos</h1><div class="empty">Inicia sesión o regístrate mediante SYS para continuar.</div><button style="margin-top:12px" onclick="login()">Ingresar / registrarme</button>';return;}$('#app').innerHTML='<p class="note">Consultando pedidos…</p>';try{const os=await api('venPedidos',null,true);if(page!=='pedidos')return;$('#app').innerHTML='<h1>Mis pedidos</h1>'+(os.length?os.map(o=>'<section class="panel"><div class="row"><b>'+esc(o.folio)+'</b><span class="badge">'+esc(o.estado)+'</span></div>'+o.lineas.map(l=>'<div class="line"><span>'+l.cantidad+' × '+esc(l.titulo)+'</span><b>'+money(l.importeCentavos)+'</b></div>').join('')+'<p style="margin-top:13px"><b>Total: '+money(o.totalCentavos)+'</b> · '+esc(modalidades[o.modalidad]||o.modalidad)+'</p>'+deliverySummary(o.entrega)+(o.estadoEntrega?'<p class="badge">'+esc(o.estadoEntrega)+'</p>':'')+'</section>').join(''):'<div class="empty">Sin pedidos registrados.</div>')}catch(e){error(e)}}
 function account(){$('#app').innerHTML='<h1>Mi cuenta</h1>'+(canOperate()?'<section class="panel"><h2>'+esc(identity.nombre||'Cliente')+'</h2><p>'+esc(identity.nombreEO)+' · '+esc(identity.codigoCliente)+'</p><div class="actions"><button class="secondary" onclick="login(true)">Cerrar sesión</button></div></section>':'<div class="empty">Utiliza tu cuenta SCaD para registrarte como USU de un comercio.</div><button style="margin-top:13px" onclick="login()">Ingresar / registrarme</button>')+'<div class="note" style="margin-top:14px">Los programas de fidelidad se habilitarán por comercio en una siguiente versión.</div>'}
+$('#modal').oncancel=e=>{e.preventDefault();closeCart();};
 boot();

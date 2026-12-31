@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="es-MX"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SCaD · Selección de ubicación</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://unpkg.com blob:; style-src 'unsafe-inline' https://unpkg.com; connect-src https://unpkg.com https://tiles.openfreemap.org; img-src data: blob: https://tiles.openfreemap.org; font-src https://tiles.openfreemap.org; worker-src data: blob: https://unpkg.com; base-uri 'none'; form-action 'none'">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.23.1/dist/maplibre-gl.css">
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;font:14px system-ui,sans-serif;color:#19314b}#map{position:absolute;inset:0;background:#edf1f4}#map-status{position:absolute;left:12px;right:52px;top:12px;z-index:2;background:white;border:1px solid #d6e0ea;border-radius:5px;padding:8px;box-shadow:0 1px 6px #18314b20;pointer-events:none}#map-status[hidden]{display:none}#select-center{position:absolute;z-index:2;bottom:34px;left:10px;border:1px solid #bdcddd;box-shadow:0 1px 6px #18314b20;background:white;color:#173b64;padding:7px 10px;border-radius:5px;font:600 13px system-ui;cursor:pointer}#select-center:disabled{display:none}
+</style></head><body>
+<div id="map" aria-label="Mapa interactivo para seleccionar ubicación"></div>
+<div id="map-status" role="status">Cargando mapa…</div>
+<button id="select-center" type="button" disabled>Marcar centro del mapa</button>
+<script>
+"use strict";
+// SCaD VEN | selector de mapa aislado | v0.1.1.
+// MapLibre 6 requiere worker-src data: cuando el sandbox tiene origen opaco.
+// No se admite data: para scripts de la página ni se concede allow-same-origin. No recibe direcciones, tokens ni contexto EO.
+const STYLE='https://tiles.openfreemap.org/styles/liberty', VERSION='6.23.1';
+const CENTER=[-102.5,23.6], LIMIT=85.05112878, R=6371000;
+const $=id=>document.getElementById(id);
+let sdk=null,map=null,marker=null,selected=null,radius=0,loaded=false,started=false,bearer=null;
+const send=(type,payload={})=>parent.postMessage({source:'SCAD_VEN_MAP',type,token:bearer,payload},'*');
+const validPoint=p=>p&&typeof p.latitud==='number'&&Number.isFinite(p.latitud)&&Math.abs(p.latitud)<=LIMIT&&typeof p.longitud==='number'&&Number.isFinite(p.longitud)&&Math.abs(p.longitud)<=180;
+const validRadius=r=>Number.isInteger(r)&&r>=0&&r<=100000;
+const normalizeLNG=v=>((v+180)%360+360)%360-180;
+const rad=v=>v*Math.PI/180,deg=v=>v*180/Math.PI;
+// La aproximación de radio usa la misma esfera que la evaluación de entrega en backend.
+function circlePolygon(p,r,steps=96){
+  if(!validPoint(p)||!validRadius(r)||r===0)return {type:'FeatureCollection',features:[]};
+  const lat1=rad(p.latitud),lon1=rad(p.longitud),d=r/R,ring=[];
+  for(let i=0;i<steps;i++){
+    const bearing=2*Math.PI*i/steps;
+    const lat2=Math.asin(Math.sin(lat1)*Math.cos(d)+Math.cos(lat1)*Math.sin(d)*Math.cos(bearing));
+    const lon2=lon1+Math.atan2(Math.sin(bearing)*Math.sin(d)*Math.cos(lat1),Math.cos(d)-Math.sin(lat1)*Math.sin(lat2));
+    ring.push([deg(lon2),deg(lat2)]);
+  }
+  ring.push([...ring[0]]);
+  return {type:'FeatureCollection',features:[{type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[ring]}}]};
+}
+function status(msg){const n=$('map-status');n.textContent=msg;n.hidden=!msg;}
+function updateCircle(){map?.getSource('ven-coverage')?.setData(circlePolygon(selected,radius))}
+function selectPoint(p,{notify=true,move=false}={}){
+  if(!validPoint(p))return false;
+  selected={latitud:p.latitud,longitud:p.longitud};
+  if(!loaded)return true;
+  if(!marker){
+    marker=new sdk.Marker({draggable:true,color:'#173b64'}).setLngLat([p.longitud,p.latitud]).addTo(map);
+    marker.on('dragend',()=>{const pos=marker.getLngLat();selectPoint({latitud:pos.lat,longitud:normalizeLNG(pos.lng)})});
+  }else marker.setLngLat([p.longitud,p.latitud]);
+  updateCircle();
+  if(move)zoomPoint();
+  if(notify)send('SELECTED',selected);
+  return true;
+}
+function zoomPoint(){
+  if(!map||!selected)return;
+  const points=circlePolygon(selected,radius).features[0]?.geometry.coordinates[0];
+  if(points?.length){
+    const lng=points.map(p=>p[0]),lat=points.map(p=>p[1]);
+    map.fitBounds([[Math.min(...lng),Math.min(...lat)],[Math.max(...lng),Math.max(...lat)]],{padding:40,maxZoom:17,duration:0});
+  }else map.jumpTo({center:[selected.longitud,selected.latitud],zoom:16});
+}
+async function startMap(p,loadSdk=()=>import('https://unpkg.com/maplibre-gl@6.23.1/dist/maplibre-gl.mjs')){
+  if(started)return false;started=true;
+  radius=validRadius(p?.radiusMetros)?p.radiusMetros:0;
+  selected=validPoint(p?.point)?{...p.point}:null;
+  try{
+    sdk=await loadSdk();
+    const center=selected?[selected.longitud,selected.latitud]:CENTER;
+    map=new sdk.Map({container:'map',style:STYLE,center,zoom:selected?15:4.5,maxPitch:0,dragRotate:false,attributionControl:true});
+    map.addControl(new sdk.NavigationControl({showCompass:false}),'top-right');
+    map.on('load',()=>{
+      if(loaded)return;loaded=true;
+      map.addSource('ven-coverage',{type:'geojson',data:circlePolygon(selected,radius)});
+      map.addLayer({id:'ven-coverage-fill',type:'fill',source:'ven-coverage',paint:{'fill-color':'#2563eb','fill-opacity':.18}});
+      map.addLayer({id:'ven-coverage-line',type:'line',source:'ven-coverage',paint:{'line-color':'#173b64','line-width':2}});
+      $('select-center').disabled=false;
+      status('');
+      send('LOADED');
+      if(selected)selectPoint(selected,{notify:false,move:true});
+    });
+    map.on('error',()=>{if(!loaded){status('No se pudo cargar el mapa. Puedes indicar la ubicación manualmente.');send('ERROR');}});
+    map.on('click',e=>{if(loaded)selectPoint({latitud:e.lngLat.lat,longitud:normalizeLNG(e.lngLat.lng)});});
+    $('select-center').onclick=()=>{if(loaded){const pos=map.getCenter();selectPoint({latitud:pos.lat,longitud:normalizeLNG(pos.lng)});}};
+    setTimeout(()=>{if(!loaded){status('El mapa tarda en responder. Puedes indicar la ubicación manualmente.');send('ERROR');}},20000);
+    return true;
+  }catch{status('No se pudo cargar el mapa. Puedes indicar la ubicación manualmente.');send('ERROR');return false;}
+}
+window.addEventListener('message',e=>{
+  if(e.source!==parent||e.data?.source!=='SCAD_VEN_PANEL_MAP')return;
+  const {type,payload,token}=e.data;
+  if(type==='INIT'&&!started&&typeof token==='string'&&token.length<=128){
+    bearer=token;startMap(payload);return;
+  }
+  if(!started||bearer===null||token!==bearer)return;
+  if(type==='POSITION'&&validPoint(payload))selectPoint(payload,{notify:false,move:true});
+});
+send('READY');
+</script></body></html>

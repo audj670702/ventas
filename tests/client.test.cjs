@@ -2,7 +2,8 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
 const code=fs.readFileSync(__dirname+'/../app.js','utf8').replace(/\bboot\(\);\s*$/,'');
 const css=fs.readFileSync(__dirname+'/../styles.css','utf8'),idx=fs.readFileSync(__dirname+'/../index.html','utf8');
 const item={id:'p1',titulo:'Artículo de prueba',tipo:'PRODUCTO',descripcion:'Descripción completa de prueba',precioCentavos:10000,existencia:10,activo:true},item2={...item,id:'p2',titulo:'Segundo artículo'};
-let favoriteIds=new Set();
+let favoriteIds=new Set(),calls=[];
+const delivery={modalidad:'RECOLECCION',fecha:'2027-01-04',hora:'10:00',zonaHoraria:'America/Mexico_City',tarifaCentavos:0,requiereConfirmacion:true,lugar:{nombre:'Local de prueba',direccion:'Dirección simulada'}},slot={hora:'10:00',entrega:delivery,totalCentavos:10000};
 async function make(token,eo='EO021'){
   let loc=new URL('https://ventas.scad.mx/'+(eo?'?eo='+eo:'')+(token?'#t='+token:'')),destination='';
   loc.assign=u=>destination=u;
@@ -15,9 +16,15 @@ async function make(token,eo='EO021'){
     if(p==='venContexto'){if(token==='wrong'){status=403;data=null}else data={codigoEO:'EO021',nombre:'Test',puedeAdministrar:token==='adm',favoritos:[...favoriteIds]}}
     if(p==='venFavoritos'){const b=JSON.parse(opts.body);assert.equal(b.codigoEO,'EO021');if(b.marcado)favoriteIds.add(b.articuloId);else favoriteIds.delete(b.articuloId);data={articuloId:b.articuloId,marcado:b.marcado}}
     if(p==='venPedidos')data=[];
+    if(p==='venEntregaOpciones'){assert.equal(JSON.parse(opts.body).codigoEO,'EO021');data={modalidades:['RECOLECCION'],lugares:[{id:'L1',nombre:'Local de prueba',direccion:'Dirección simulada',latitud:20,longitud:-100}],minFecha:'2027-01-04',maxFecha:'2027-02-03',zonaHoraria:'America/Mexico_City'};}
+    if(p==='venDisponibilidad'){const b=JSON.parse(opts.body);assert.equal(b.entrega.lugarId,'L1');assert.equal(b.entrega.fecha,delivery.fecha);data={franjas:[slot]};}
+    if(p==='venReservarEntrega'){const b=JSON.parse(opts.body);calls.push({p,b});assert.equal(b.entrega.hora,'10:00');data={reservaId:'reserva-123',expiraUtc:'2027-01-04T15:10:00Z',entrega:delivery,subtotalCentavos:10000,totalCentavos:10000};}
+    if(p==='venCrearPedido'){const b=JSON.parse(opts.body);calls.push({p,b});assert.equal(b.reservaId,'reserva-123');assert.equal(b.requestId,calls.find(x=>x.p==='venReservarEntrega').b.requestId);data={folio:'VEN-TEST'};}
+    if(p==='venLiberarEntrega')data={liberada:true};
+
     return {ok:status===200,status,json:async()=>status===200?{ok:true,data}:{ok:false,code:'EO_MISMATCH',mensaje:'Otra EO'}}};
   const context={document,URL,URLSearchParams,Intl,location:loc,history:{replaceState(){}},sessionStorage:{setItem:(k,v)=>storage.set(k,v),getItem:k=>storage.get(k)||null,removeItem:k=>storage.delete(k)},fetch,crypto:require('node:crypto').webcrypto,setTimeout:()=>0,clearTimeout:()=>{},console};
-  vm.createContext(context);vm.runInContext(code+'\n;globalThis.test={boot,cards,openDetail,setFavorite,setView,searchCatalog,toggleFavorite,canOperate,identity:()=>identity,eo:()=>eo};',context);
+  vm.createContext(context);vm.runInContext(code+'\n;globalThis.test={boot,cards,openDetail,setFavorite,setView,searchCatalog,toggleFavorite,canOperate,identity:()=>identity,eo:()=>eo,add,showCart,startCheckout,modeChanged,querySlots,showQuote,reserveSlot,submitOrder,cartCount};',context);
   await context.test.boot();return {t:context.test,get,storage,destination:()=>destination};
 }
 (async()=>{
@@ -32,5 +39,9 @@ x=await make('usu');assert(x.t.cards().includes('♥'));await x.t.setFavorite('p
 x=await make('adm');assert.equal(x.get('#adminPanel').hidden,false);x.get('#adminPanel').onclick();assert.equal(x.destination(),'https://www.scad.mx/panel-ventas?scadEO=EO021');
 x=await make('wrong');assert.equal(x.t.identity(),null);assert.equal(x.t.eo(),'EO021');assert.equal(x.get('#adminPanel').hidden,true);
 x=await make('','');assert(x.get('#app').innerHTML.includes('Abre el enlace de tu comercio'));assert(!x.get('#app').innerHTML.includes('<select'));
-console.log('Pruebas cliente simuladas OK: identidad, ausencia de selector/banner, corazón en esquina, descripción, detalle, USU/ADM, filtro, persistencia, aislamiento por EO');
+x=await make('usu');x.t.add('p1');x.t.showCart();assert(x.get('#modal').innerHTML.includes('Seleccionar entrega'));await x.t.startCheckout();
+assert(x.get('#checkout').innerHTML.includes('Recolección'));assert(!x.get('#checkout').innerHTML.includes('Entrega a domicilio'));
+x.get('#delivery-mode').value='RECOLECCION';x.t.modeChanged();assert(x.get('#delivery-location').innerHTML.includes('Local de prueba'));x.get('#delivery-place').value='L1';x.get('#delivery-date').value=delivery.fecha;await x.t.querySlots();assert(x.get('#delivery-slots').innerHTML.includes('10:00'));
+x.get('#delivery-hour').value='10:00';x.t.showQuote();assert(x.get('#delivery-quote').innerHTML.includes('Reservar horario'));await x.t.reserveSlot();assert(x.get('#modal').innerHTML.includes('La EO debe confirmar'));assert(x.storage.get('scad_ven_hold')&&!x.storage.get('scad_ven_hold').includes('Dirección'));await x.t.submitOrder();assert.equal(x.t.cartCount(),0);assert.equal(x.storage.has('scad_ven_hold'),false);
+console.log('Pruebas cliente simuladas OK: identidad, ausencia de selector/banner, corazón en esquina, descripción, detalle, USU/ADM, filtro, persistencia, aislamiento por EO, checkout, reserva y creación de pedido');
 })().catch(e=>{console.error(e);process.exit(1)});
