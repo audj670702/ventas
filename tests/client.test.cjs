@@ -4,16 +4,26 @@ const css=fs.readFileSync(__dirname+'/../styles.css','utf8'),idx=fs.readFileSync
 const item={id:'p1',titulo:'Artículo de prueba',tipo:'PRODUCTO',descripcion:'**Artículo de prueba**\n\nDescripción completa de prueba\n\n**Información nutricional:**\n- Proteína: 30 g\n<script>no ejecutar</script>',precioCentavos:10000,existencia:10,activo:true},item2={...item,id:'p2',titulo:'Segundo artículo'};
 let favoriteIds=new Set(),calls=[];
 const delivery={modalidad:'RECOLECCION',fecha:'2027-01-04',hora:'10:00',zonaHoraria:'America/Mexico_City',tarifaCentavos:0,requiereConfirmacion:true,lugar:{nombre:'Local de prueba',direccion:'Dirección simulada'}},slot={hora:'10:00',entrega:delivery,totalCentavos:10000};
-async function make(token,eo='EO021'){
-  let loc=new URL('https://ventas.scad.mx/'+(eo?'?eo='+eo:'')+(token?'#t='+token:'')),destination='';
+async function make(token,eo='EO021',shared=new Map(),options={}){
+  let loc=new URL('https://ventas.scad.mx/'+(eo?'?eo='+eo:'')+(options.logoutDone?(eo?'&':'?')+'logoutDone=1':'')+(token?'#t='+token:'')),destination='',reloaded=false;
+  loc.reload=()=>{reloaded=true};
   loc.assign=u=>destination=u;
-  const storage=new Map(),nodes=new Map(),cls=()=>({toggle(){},add(){},remove(){}});
-  const get=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',hidden:false,innerHTML:'',style:{},classList:cls(),setAttribute(){},removeAttribute(){},close(){this.open=false},showModal(){this.open=true}});return nodes.get(id)};
-  const document={querySelector:get,querySelectorAll:()=>[],documentElement:{clientWidth:1000}};
+  const storage=new Map(),nodes=new Map(),events={},docEvents={},cls=()=>({toggle(){},add(){},remove(){}});
+  const get=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',hidden:id==='#identityMenu',innerHTML:'',style:{},classList:cls(),setAttribute(){},removeAttribute(){},close(){this.open=false},showModal(){this.open=true}});return nodes.get(id)};
+  const document={querySelector:get,querySelectorAll:()=>[],documentElement:{clientWidth:1000},addEventListener:(k,f)=>docEvents[k]=f,visibilityState:'visible'};
   const fetch=async (url,opts)=>{const u=new URL(url),p=u.pathname.split('/').pop();let status=200,data;
     if(p==='venTiendas')data=[{codigoEO:'EO021',nombre:'MR. LEAN MEALS'},{codigoEO:'EO022',nombre:'Otro'}];
     if(p==='venCatalogo')data={codigoEO:'EO021',config:{nombreComercial:'MR. LEAN MEALS',logoUrl:'https://example.org/logo.png',pedidosHabilitados:true},items:[item,item2]};
-    if(p==='venContexto'){if(token==='wrong'){status=403;data=null}else data={codigoEO:'EO021',nombre:'Test',puedeAdministrar:token==='adm',favoritos:[...favoriteIds]}}
+    if(p==='venContexto'){
+      const presented=opts.headers.Authorization?.replace('Bearer ','');
+      options.contextCalls=(options.contextCalls||0)+1;
+      assert.equal(u.searchParams.get('renovar'),'1');
+      if(options.offline)throw Error('offline');
+      if(presented==='wrong'||presented==='revoked'){status=403;data=null}
+      else if(presented==='expired'){status=401;data=null}
+      else data={codigoEO:'EO021',nombre:'Test Usuario',avatarUrl:'https://static.wixstatic.com/media/test.jpg',loginEmail:'test@example.invalid',puedeAdministrar:presented==='adm',favoritos:[...favoriteIds],exp:Math.floor(Date.now()/1000)+28800,...(presented==='renewable'?{sessionToken:'renewed'}:{})};
+      if(options.logoutDuring&&options.contextCalls===1)shared.delete('scad_ven_session_v1');
+    }
     if(p==='venFavoritos'){const b=JSON.parse(opts.body);assert.equal(b.codigoEO,'EO021');if(b.marcado)favoriteIds.add(b.articuloId);else favoriteIds.delete(b.articuloId);data={articuloId:b.articuloId,marcado:b.marcado}}
     if(p==='venPedidos')data=[];
     if(p==='venEntregaOpciones'){assert.equal(JSON.parse(opts.body).codigoEO,'EO021');data={modalidades:['RECOLECCION'],lugares:[{id:'L1',nombre:'Local de prueba',direccion:'Dirección simulada',latitud:20,longitud:-100}],minFecha:'2027-01-04',maxFecha:'2027-02-03',zonaHoraria:'America/Mexico_City'};}
@@ -22,10 +32,11 @@ async function make(token,eo='EO021'){
     if(p==='venCrearPedido'){const b=JSON.parse(opts.body);calls.push({p,b});assert.equal(b.reservaId,'reserva-123');assert.equal(b.requestId,calls.find(x=>x.p==='venReservarEntrega').b.requestId);data={folio:'VEN-TEST'};}
     if(p==='venLiberarEntrega')data={liberada:true};
 
-    return {ok:status===200,status,json:async()=>status===200?{ok:true,data}:{ok:false,code:'EO_MISMATCH',mensaje:'Otra EO'}}};
-  const context={document,URL,URLSearchParams,Intl,location:loc,history:{replaceState(){}},sessionStorage:{setItem:(k,v)=>storage.set(k,v),getItem:k=>storage.get(k)||null,removeItem:k=>storage.delete(k)},fetch,crypto:require('node:crypto').webcrypto,setTimeout:()=>0,clearTimeout:()=>{},window:{innerHeight:700,addEventListener(){},removeEventListener(){}},console};
-  vm.createContext(context);vm.runInContext(code+'\n;globalThis.test={boot,cards,openDetail,articleDescription,descriptionMarkup,descriptionButton,openDescription,closeDescription,setFavorite,setView,searchCatalog,toggleFavorite,canOperate,identity:()=>identity,eo:()=>eo,add,showCart,startCheckout,modeChanged,querySlots,showQuote,reserveSlot,submitOrder,cartCount};',context);
-  await context.test.boot();return {t:context.test,get,storage,destination:()=>destination};
+    return {ok:status===200,status,json:async()=>status===200?{ok:true,data}:{ok:false,code:status===401?'SESSION_EXPIRED':'EO_MISMATCH',mensaje:'Otra EO'}}};
+  const localStorage={setItem:(k,v)=>shared.set(k,v),getItem:k=>shared.get(k)||null,removeItem:k=>shared.delete(k)};
+  const context={document,URL,URLSearchParams,Intl,location:loc,history:{replaceState(){}},localStorage,sessionStorage:{setItem:(k,v)=>storage.set(k,v),getItem:k=>storage.get(k)||null,removeItem:k=>storage.delete(k)},fetch,crypto:require('node:crypto').webcrypto,setTimeout:()=>0,clearTimeout:()=>{},window:{localStorage,innerHeight:700,addEventListener:(k,f)=>events[k]=f,removeEventListener(){}},console};
+  vm.createContext(context);vm.runInContext(code+'\n;globalThis.test={boot,cards,openDetail,articleDescription,descriptionMarkup,descriptionButton,openDescription,closeDescription,setFavorite,setView,searchCatalog,toggleFavorite,canOperate,identity:()=>identity,eo:()=>eo,add,showCart,startCheckout,modeChanged,querySlots,showQuote,reserveSlot,submitOrder,cartCount,login,refreshContext,api,token:()=>token};',context);
+  await context.test.boot();return {t:context.test,get,storage,shared,events,docEvents,reloaded:()=>reloaded,destination:()=>destination};
 }
 (async()=>{
 assert(/\.photo \.favorite\{position:absolute;right:8px;top:8px/.test(css));
@@ -43,5 +54,21 @@ x=await make('usu');x.t.add('p1');x.t.showCart();assert(x.get('#modal').innerHTM
 assert(x.get('#checkout').innerHTML.includes('Recolección'));assert(!x.get('#checkout').innerHTML.includes('Entrega a domicilio'));
 x.get('#delivery-mode').value='RECOLECCION';x.t.modeChanged();assert(x.get('#delivery-location').innerHTML.includes('Local de prueba'));x.get('#delivery-place').value='L1';x.get('#delivery-date').value=delivery.fecha;await x.t.querySlots();assert(x.get('#delivery-slots').innerHTML.includes('10:00'));
 x.get('#delivery-hour').value='10:00';x.t.showQuote();assert(x.get('#delivery-quote').innerHTML.includes('Reservar horario'));await x.t.reserveSlot();assert(x.get('#modal').innerHTML.includes('La EO debe confirmar'));assert(x.storage.get('scad_ven_hold')&&!x.storage.get('scad_ven_hold').includes('Dirección'));await x.t.submitOrder();assert.equal(x.t.cartCount(),0);assert.equal(x.storage.has('scad_ven_hold'),false);
+// Sesión persistente entre aperturas sin almacenar correo, avatar ni identidad de cliente.
+const persistent=new Map();
+x=await make('usu','EO021',persistent);const saved=JSON.parse(persistent.get('scad_ven_session_v1'));
+assert.deepEqual(saved,{v:1,eo:'EO021',token:'usu'});assert(!persistent.get('scad_ven_session_v1').includes('example.invalid'));
+assert.equal(x.get('#identityPhoto').src,'https://static.wixstatic.com/media/test.jpg');assert.equal(x.get('#identityEmail').textContent,'test@example.invalid');
+x.get('#identity').onclick();assert.equal(x.get('#identityMenu').hidden,false);x.docEvents.keydown({key:'Escape',preventDefault(){}});assert.equal(x.get('#identityMenu').hidden,true);
+x=await make('','EO021',persistent);assert(x.t.canOperate());assert.equal(x.get('#identityName').textContent,'Test Usuario');
+x=await make('','EO022',persistent);assert(!x.t.canOperate());assert.equal(JSON.parse(persistent.get('scad_ven_session_v1')).eo,'EO021');
+x=await make('','EO021',persistent,{offline:true});assert(!x.t.canOperate());assert(persistent.has('scad_ven_session_v1'));
+x=await make('renewable','EO021',persistent);assert.equal(JSON.parse(persistent.get('scad_ven_session_v1')).token,'renewed');assert.equal(x.t.identity().sessionToken,undefined);
+x=await make('','EO021',persistent);assert(x.t.canOperate());x.get('#identity').onclick();x.get('#identityLogout').onclick();assert(!persistent.has('scad_ven_session_v1'));assert(!x.t.canOperate());assert(x.destination().includes('logout=1'));assert.equal(x.get('#identityEmail').textContent,'');
+x=await make('usu','EO021',persistent);x.events.storage({key:'scad_ven_session_v1',newValue:null});assert(!x.t.canOperate());assert(x.reloaded());
+x=await make('','EO021',persistent,{logoutDone:true});assert(!x.t.canOperate());assert(!persistent.has('scad_ven_session_v1'));
+x=await make('expired','EO021');assert(!x.t.canOperate());assert(x.destination().includes('/sys-autenticacion?'));assert(!x.shared.has('scad_ven_session_v1'));
+const race=new Map([['scad_ven_session_v1',JSON.stringify({v:1,eo:'EO021',token:'usu'})]]);
+x=await make('','EO021',race,{logoutDuring:true});assert(!x.t.canOperate());assert(!race.has('scad_ven_session_v1'));
 console.log('Pruebas cliente simuladas OK: identidad, ausencia de selector/banner, corazón en esquina, descripción, detalle, USU/ADM, filtro, persistencia, aislamiento por EO, checkout, reserva y creación de pedido');
 })().catch(e=>{console.error(e);process.exit(1)});

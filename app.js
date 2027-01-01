@@ -1,40 +1,172 @@
-// SCaD VENTAS · PWA cliente · v0.1.5-dev · descripción de catálogo anclada
+// SCaD VENTAS · PWA cliente · v0.1.6-dev · sesión persistente SYS e identidad
 'use strict';
 const BASE='https://www.scad.mx/_functions/',APP='VEN',$=s=>document.querySelector(s),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),money=n=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(n/100);
-const q=new URL(location.href),fragment=new URLSearchParams(q.hash.slice(1));let token=fragment.get('t')||sessionStorage.getItem('scad_ven_token')||'';
-if(fragment.get('t')){sessionStorage.setItem('scad_ven_token',token);q.hash='';history.replaceState(null,'',q.pathname+q.search)}
-if(q.searchParams.get('logoutDone')==='1'){token='';sessionStorage.removeItem('scad_ven_token');q.searchParams.delete('logoutDone');history.replaceState(null,'',q.pathname+q.search)}
+const SESSION_KEY='scad_ven_session_v1',LEGACY_KEY='scad_ven_token';
+const storageGet=(storage,key)=>{try{return storage.getItem(key)||''}catch{return ''}};
+const storageSet=(storage,key,value)=>{try{storage.setItem(key,value);return true}catch{return false}};
+const storageRemove=(storage,key)=>{try{storage.removeItem(key)}catch{}};
+const local=()=>{try{return window.localStorage||localStorage}catch{return null}};
+const temporary=()=>{try{return sessionStorage}catch{return null}};
+function savedSession(){
+  try{const r=JSON.parse(storageGet(local(),SESSION_KEY));return r?.v===1&&typeof r.token==='string'&&r.token&&typeof r.eo==='string'&&r.eo?r:null}catch{return null;}
+}
+const q=new URL(location.href),fragment=new URLSearchParams(q.hash.slice(1)),incoming=fragment.get('t')||'';
 let eo=q.searchParams.get('eo')||'',identity=null,catalog=null,page='catalogo',cart={},filter='',vistaFavoritos=false,favoritos=new Set(),favoritosBusy=new Set(),requestId=null,busy=false,toastTimer;
-async function api(path,body,auth=false){const headers={Accept:'application/json'};if(body)headers['Content-Type']='application/json';if(auth&&token)headers.Authorization='Bearer '+token;let r;try{r=await fetch(BASE+path,{method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,cache:'no-store'});}catch{throw Error('No se pudo conectar con SCaD.');}let j;try{j=await r.json()}catch{throw Error('VENTAS aún no está disponible en el servidor.');}if(!r.ok||!j.ok){const e=Error(j.mensaje||'La operación no está disponible.');e.code=j.code;e.status=r.status;throw e;}return j.data;}
+let persisted=savedSession();
+let token=incoming||((persisted&&(!eo||persisted.eo===eo))?persisted.token:(!persisted?storageGet(temporary(),LEGACY_KEY):''));
+if(!incoming&&!eo&&persisted)eo=persisted.eo;
+if(incoming){q.hash='';history.replaceState(null,'',q.pathname+q.search);}
+if(q.searchParams.get('logoutDone')==='1'){
+  token='';storageRemove(local(),SESSION_KEY);storageRemove(temporary(),LEGACY_KEY);
+  for(const k of ['scad_ven_pending_cart','scad_ven_pending_favorite','scad_ven_hold','scad_ven_renew_redirect'])storageRemove(temporary(),k);
+  q.searchParams.delete('logoutDone');q.searchParams.delete('t');q.hash='';history.replaceState(null,'',q.pathname+q.search);
+}
+let sessionEpoch=0,refreshing=null,authenticatedAt=0,sessionExp=0,invalidAvatar='';
+function saveSession(expected){
+  // Solo una respuesta verificada por el backend puede crear la sesión persistente.
+  // No sobrescribir una sesión modificada o cerrada en otra pestaña durante la solicitud.
+  if(storageGet(local(),SESSION_KEY)!==expected)return false;
+  const value=JSON.stringify({v:1,eo,token});
+  if(!storageSet(local(),SESSION_KEY,value))storageSet(temporary(),LEGACY_KEY,token);
+  else storageRemove(temporary(),LEGACY_KEY);
+  return true;
+}
+function closeIdentityMenu(focus=false){
+  $('#identityMenu').hidden=true;$('#identity').setAttribute('aria-expanded','false');
+  if(focus)$('#identity').focus?.();
+}
+function toggleIdentityMenu(){
+  if(!canOperate())return login();
+  const hidden=$('#identityMenu').hidden;
+  if(hidden){$('#identityMenu').hidden=false;$('#identity').setAttribute('aria-expanded','true');}
+  else closeIdentityMenu();
+}
+function resetIdentity({remove=false,all=false}={}){
+  const previous=token;sessionEpoch++;token='';identity=null;sessionExp=0;authenticatedAt=0;favoritos.clear();favoritosBusy.clear();vistaFavoritos=false;
+  if(remove){const s=savedSession();if(all||s?.token===previous)storageRemove(local(),SESSION_KEY);storageRemove(temporary(),LEGACY_KEY);}
+  closeIdentityMenu();syncIdentity();
+}
+async function rawApi(path,body,credential=''){
+  const headers={Accept:'application/json'};if(body)headers['Content-Type']='application/json';if(credential)headers.Authorization='Bearer '+credential;
+  let r;try{r=await fetch(BASE+path,{method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,cache:'no-store'});}catch{throw Error('No se pudo conectar con SCaD.');}
+  let j;try{j=await r.json()}catch{throw Error('VENTAS aún no está disponible en el servidor.');}
+  if(!r.ok||!j.ok){const e=Error(j.mensaje||'La operación no está disponible.');e.code=j.code;e.status=r.status;throw e;}return j.data;
+}
+async function refreshContext(){
+  if(!token)throw Object.assign(Error('Inicia sesión mediante SYS.'),{status:401,code:'AUTH_REQUIRED'});
+  if(refreshing)return refreshing;
+  const current=token,epoch=sessionEpoch,expected=storageGet(local(),SESSION_KEY);
+  const task=(async()=>{
+    try{
+      const params=new URLSearchParams({renovar:'1'});if(eo)params.set('eo',eo);
+      const result=await rawApi('venContexto?'+params.toString(),null,current);
+      if(epoch!==sessionEpoch||token!==current||storageGet(local(),SESSION_KEY)!==expected)throw Object.assign(Error('La sesión cambió. Vuelve a abrir la app.'),{code:'SESSION_CHANGED'});
+      if(!result?.codigoEO||eo&&result.codigoEO!==eo)throw Object.assign(Error('La sesión corresponde a otro comercio.'),{status:403,code:'EO_MISMATCH'});
+      const {sessionToken:renewed,exp,...profile}=result;
+      if(renewed!==undefined&&(typeof renewed!=='string'||!renewed))throw Error('Respuesta de sesión inválida.');
+      if(!eo)eo=profile.codigoEO;
+      token=renewed||current;identity=profile;sessionExp=Number.isSafeInteger(exp)?exp:0;authenticatedAt=Date.now();
+      favoritos=new Set(Array.isArray(profile.favoritos)?profile.favoritos:[]);
+      if(!saveSession(expected)){resetIdentity();throw Object.assign(Error('La sesión cambió. Vuelve a abrir la app.'),{code:'SESSION_CHANGED'});}
+      storageRemove(temporary(),'scad_ven_renew_redirect');
+      syncIdentity();return identity;
+    }catch(e){
+      if(epoch===sessionEpoch&&[401,403].includes(e.status)){
+        const previousEO=eo;resetIdentity({remove:true});
+        // Tras el límite absoluto, SYS puede emitir una nueva sesión si Wix sigue autenticado.
+        // Un intento por navegación; nunca redirigir por una cuenta desactivada o EO ajena.
+        if(e.code==='SESSION_EXPIRED'&&previousEO&&!storageGet(temporary(),'scad_ven_renew_redirect')){
+          storageSet(temporary(),'scad_ven_renew_redirect','1');login();e.redirecting=true;
+        }
+        if(catalog){render();count();}
+      }
+      throw e;
+    }
+  })();
+  refreshing=task;try{return await task;}finally{if(refreshing===task)refreshing=null;}
+}
+async function api(path,body,auth=false){
+  if(!auth)return rawApi(path,body);
+  if(!token||!canOperate())throw Object.assign(Error('Inicia sesión mediante SYS.'),{status:401,code:'AUTH_REQUIRED'});
+  // Renovar antes de operar si expira pronto. Normalmente no hay red extra.
+  if(sessionExp&&sessionExp-Math.floor(Date.now()/1000)<=15*60)await refreshContext();
+  const current=token,epoch=sessionEpoch;
+  const checkResult=value=>{if(epoch!==sessionEpoch||!canOperate())throw Object.assign(Error('La sesión cambió.'),{code:'SESSION_CHANGED'});return value;};
+  try{return checkResult(await rawApi(path,body,current));}
+  catch(e){
+    if(e.status!==401||e.code!=='AUTH_REQUIRED'||epoch!==sessionEpoch||!token)throw e;
+    await refreshContext();
+    // El servidor rechazó la autenticación antes de ejecutar la operación; un único reintento.
+    if(!canOperate()||epoch!==sessionEpoch)throw e;
+    return checkResult(await rawApi(path,body,token));
+  }
+}
 function toast(t){$('#toast').textContent=t;$('#toast').style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').style.display='none',3600)}
-function login(logout=false){if(!eo){toast('Abre el enlace de tu comercio.');return;}if(!logout&&eo&&cartCount())sessionStorage.setItem('scad_ven_pending_cart',JSON.stringify({eo,cart}));else sessionStorage.removeItem('scad_ven_pending_cart');const ret=new URL(location.origin+'/');if(eo)ret.searchParams.set('eo',eo);const u=new URL('https://www.scad.mx/sys-autenticacion');u.searchParams.set('app',APP);u.searchParams.set('returnUrl',ret.href);if(logout){sessionStorage.removeItem('scad_ven_pending_favorite');sessionStorage.removeItem('scad_ven_token');sessionStorage.removeItem('scad_ven_hold');u.searchParams.set('logout','1')}location.assign(u.href)}
-$('#identity').onclick=()=>identity?go('cuenta'):login();
+function login(logout=false){
+  if(!eo){toast('Abre el enlace de tu comercio.');return;}
+  if(!logout&&cartCount())storageSet(temporary(),'scad_ven_pending_cart',JSON.stringify({eo,cart}));
+  else storageRemove(temporary(),'scad_ven_pending_cart');
+  const ret=new URL(location.origin+'/');ret.searchParams.set('eo',eo);
+  const u=new URL('https://www.scad.mx/sys-autenticacion');u.searchParams.set('app',APP);u.searchParams.set('returnUrl',ret.href);
+  if(logout){
+    resetIdentity({remove:true,all:true});
+    for(const k of ['scad_ven_pending_favorite','scad_ven_hold','scad_ven_renew_redirect'])storageRemove(temporary(),k);
+    cart={};hold=null;requestId=null;count();closeCart();render();
+    u.searchParams.set('logout','1');
+  }
+  location.assign(u.href);
+}
+$('#identity').onclick=toggleIdentityMenu;
+$('#identityAccount').onclick=()=>{closeIdentityMenu();go('cuenta')};
+$('#identityLogout').onclick=()=>login(true);
+document.addEventListener?.('click',e=>{if(!$('#identityMenu').hidden&&!$('#identityWrap').contains(e.target))closeIdentityMenu();});
+document.addEventListener?.('keydown',e=>{if(e.key==='Escape'&&!$('#identityMenu').hidden){e.preventDefault();closeIdentityMenu(true);}});
+window.addEventListener('storage',e=>{
+  if(e.key!==SESSION_KEY&&e.key!==null)return;
+  // La cuenta se comparte entre pestañas del mismo origen. Nunca conservar identidad anterior.
+  resetIdentity();storageRemove(temporary(),LEGACY_KEY);
+  if(!e.newValue)for(const k of ['scad_ven_pending_cart','scad_ven_pending_favorite','scad_ven_hold','scad_ven_renew_redirect'])storageRemove(temporary(),k);
+  location.reload?.();
+});
+document.addEventListener?.('visibilitychange',()=>{
+  if(document.visibilityState==='visible'&&token&&Date.now()-authenticatedAt>60000)refreshContext().catch(e=>{if(!e.redirecting&&e.status===401)toast(e.message);});
+});
 for(const b of document.querySelectorAll('nav [data-page]'))b.onclick=()=>go(b.dataset.page);
 $('#cart').onclick=showCart;
 $('#adminPanel').onclick=()=>{if(canOperate()&&identity.puedeAdministrar===true){const u=new URL('https://www.scad.mx/panel-ventas');u.searchParams.set('scadEO',eo);location.assign(u.href)}};
-const canOperate=()=>Boolean(identity&&eo&&identity.codigoEO===eo);
+const canOperate=()=>Boolean(token&&identity&&eo&&identity.codigoEO===eo);
 function requireUSU(){if(canOperate())return true;if(!eo){toast('Abre el enlace de tu comercio.');return false;}toast('Regístrate o inicia sesión en este comercio mediante SYS.');login();return false}
 const cartCount=()=>Object.values(cart).reduce((a,b)=>a+b,0),cartTotal=()=>Object.entries(cart).reduce((a,[id,n])=>a+(catalog?.items.find(x=>x.id===id)?.precioCentavos||0)*n,0);
 function count(){$('#count').textContent=cartCount()}
 function closeCart(){if(busy)return;checkoutOpen=false;mapNonce='';if(mapListener){window.removeEventListener('message',mapListener);mapListener=null;}$('#modal').close()}
 function error(e){$('#app').innerHTML='<div class="error">'+esc(e.message)+'</div><button style="margin-top:13px" onclick="boot()">Reintentar</button>'}
 function syncIdentity(){
-  $('#identity').textContent=identity?identity.nombre||'Mi cuenta':'Ingresar / registrarme';
+  const active=canOperate(),name=active?(identity.nombre||'Mi cuenta'):'Ingresar / registrarme';
+  $('#identityName').textContent=name;
   $('#identity').hidden=!eo;
-  $('#adminPanel').hidden=!(canOperate()&&identity.puedeAdministrar===true);
+  $('#identity').setAttribute('aria-label',active?'Menú de cuenta: '+name:name);
+  $('#identityCaret').hidden=!active;
+  $('#identityAvatar').hidden=!active;
+  $('#identityInitials').textContent=active?(name.trim().split(/\s+/).slice(0,2).map(x=>Array.from(x)[0]||'').join('').toUpperCase()||'U'):'';
+  const photo=$('#identityPhoto');
+  let url='';if(active){try{const u=new URL(identity.avatarUrl||'');if(u.protocol==='https:'&&!u.username&&!u.password)url=u.href;}catch{}}
+  if(url===invalidAvatar)url='';
+  photo.onerror=()=>{invalidAvatar=url;photo.hidden=true;$('#identityInitials').hidden=false;};
+  photo.hidden=!url;$('#identityInitials').hidden=!!url;
+  if(url){if(photo.getAttribute?.('src')!==url)photo.src=url;}else photo.removeAttribute('src');
+  $('#identityEmail').textContent=active?(identity.loginEmail||'Correo no disponible'):'';
+  $('#identityMenuName').textContent=active?name:'';
+  if(!active)closeIdentityMenu();
+  $('#adminPanel').hidden=!(active&&identity.puedeAdministrar===true);
   $('#brandName').textContent=catalog?.config?.nombreComercial||'SCaD VENTAS';
-  const logo=$('#brandLogo'),url=catalog?.config?.logoUrl||'';
-  logo.onerror=()=>{logo.hidden=true};logo.hidden=!url;if(url)logo.src=url;else logo.removeAttribute('src');
+  const logo=$('#brandLogo'),brandUrl=catalog?.config?.logoUrl||'';
+  logo.onerror=()=>{logo.hidden=true};logo.hidden=!brandUrl;if(brandUrl)logo.src=brandUrl;else logo.removeAttribute('src');
 }
 async function boot(){
   try{
     if(token){
-      try{
-        identity=await api('venContexto'+(eo?'?eo='+encodeURIComponent(eo):''),null,true);
-        if(eo&&identity.codigoEO!==eo)throw Object.assign(Error('La sesión corresponde a otro comercio.'),{status:403});
-        if(!eo)eo=identity.codigoEO;
-        favoritos=new Set(Array.isArray(identity.favoritos)?identity.favoritos:[]);
-      }catch(e){if(e.status===401||e.status===403){token='';identity=null;favoritos.clear();sessionStorage.removeItem('scad_ven_token');if(eo)toast('Inicia sesión en este comercio.')}else throw e;}
+      try{await refreshContext();}
+      catch(e){if(e.redirecting)return;if(e.status===401||e.status===403){if(eo)toast('Inicia sesión en este comercio.')}else throw e;}
     }
     if(!eo){
       const shops=await api('venTiendas');
@@ -168,7 +300,7 @@ async function setFavorite(id,marcado){
     const r=await api('venFavoritos',{codigoEO:eo,articuloId:id,marcado},true);
     if(r.articuloId!==id||typeof r.marcado!=='boolean')throw Error('No se pudo confirmar el favorito.');
     if(r.marcado)favoritos.add(id);else favoritos.delete(id);
-  }catch(e){if(e.status===401||e.status===403){token='';identity=null;favoritos.clear();vistaFavoritos=false;sessionStorage.removeItem('scad_ven_token');syncIdentity();render()}toast(e.message)}
+  }catch(e){if(e.status===401&&e.code==='AUTH_REQUIRED'&&!canOperate()){syncIdentity();render()}toast(e.message)}
   finally{favoritosBusy.delete(id);refreshCards()}
 }
 function add(id){if(!requireUSU()||busy)return;if(hold)return toast('Confirma o cambia la reserva en tu carrito.');const p=catalog?.items.find(p=>p.id===id);if(!p||!catalog.config.pedidosHabilitados||!p.activo)return;let n=(cart[id]||0)+1;if(n>100||p.tipo==='PRODUCTO'&&n>p.existencia)return toast('Disponibilidad indicativa insuficiente.');cart[id]=n;requestId=null;count();toast('Artículo agregado')}
@@ -303,6 +435,6 @@ async function submitOrder(){
   finally{busy=false;lockDelivery(false);}
 }
 async function orders(){if(!canOperate()){$('#app').innerHTML='<h1>Mis pedidos</h1><div class="empty">Inicia sesión o regístrate mediante SYS para continuar.</div><button style="margin-top:12px" onclick="login()">Ingresar / registrarme</button>';return;}$('#app').innerHTML='<p class="note">Consultando pedidos…</p>';try{const os=await api('venPedidos',null,true);if(page!=='pedidos')return;$('#app').innerHTML='<h1>Mis pedidos</h1>'+(os.length?os.map(o=>'<section class="panel"><div class="row"><b>'+esc(o.folio)+'</b><span class="badge">'+esc(o.estado)+'</span></div>'+o.lineas.map(l=>'<div class="line"><span>'+l.cantidad+' × '+esc(l.titulo)+'</span><b>'+money(l.importeCentavos)+'</b></div>').join('')+'<p style="margin-top:13px"><b>Total: '+money(o.totalCentavos)+'</b> · '+esc(modalidades[o.modalidad]||o.modalidad)+'</p>'+deliverySummary(o.entrega)+(o.estadoEntrega?'<p class="badge">'+esc(o.estadoEntrega)+'</p>':'')+'</section>').join(''):'<div class="empty">Sin pedidos registrados.</div>')}catch(e){error(e)}}
-function account(){$('#app').innerHTML='<h1>Mi cuenta</h1>'+(canOperate()?'<section class="panel"><h2>'+esc(identity.nombre||'Cliente')+'</h2><p>'+esc(identity.nombreEO)+' · '+esc(identity.codigoCliente)+'</p><div class="actions"><button class="secondary" onclick="login(true)">Cerrar sesión</button></div></section>':'<div class="empty">Utiliza tu cuenta SCaD para registrarte como USU de un comercio.</div><button style="margin-top:13px" onclick="login()">Ingresar / registrarme</button>')+'<div class="note" style="margin-top:14px">Los programas de fidelidad se habilitarán por comercio en una siguiente versión.</div>'}
+function account(){$('#app').innerHTML='<h1>Mi cuenta</h1>'+(canOperate()?'<section class="panel"><h2>'+esc(identity.nombre||'Cliente')+'</h2><p>'+esc(identity.nombreEO)+' · '+esc(identity.codigoCliente)+'</p></section>':'<div class="empty">Utiliza tu cuenta SCaD para registrarte como USU de un comercio.</div><button style="margin-top:13px" onclick="login()">Ingresar / registrarme</button>')+'<div class="note" style="margin-top:14px">Los programas de fidelidad se habilitarán por comercio en una siguiente versión.</div>'}
 $('#modal').oncancel=e=>{e.preventDefault();closeCart();};
 boot();
