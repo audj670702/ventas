@@ -21,11 +21,19 @@ async function make(token,eo='EO021',shared=new Map(),options={}){
       if(options.offline)throw Error('offline');
       if(presented==='wrong'||presented==='revoked'){status=403;data=null}
       else if(presented==='expired'){status=401;data=null}
-      else data={codigoEO:'EO021',nombre:'Test Usuario',avatarUrl:'https://static.wixstatic.com/media/test.jpg',loginEmail:'test@example.invalid',puedeAdministrar:presented==='adm',favoritos:[...favoriteIds],exp:Math.floor(Date.now()/1000)+28800,...(presented==='renewable'?{sessionToken:'renewed'}:{})};
+      else data={codigoEO:'EO021',nombre:'Test Usuario',avatarUrl:'https://static.wixstatic.com/media/test.jpg',loginEmail:'test@example.invalid',puedeAdministrar:presented==='adm'||presented==='adm-pdv',puedeVender:presented==='pdv'||presented==='adm-pdv',codigoCliente:'CLI-ABCDEF1234',favoritos:[...favoriteIds],exp:Math.floor(Date.now()/1000)+28800,...(presented==='renewable'?{sessionToken:'renewed'}:{})};
       if(options.logoutDuring&&options.contextCalls===1)shared.delete('scad_ven_session_v1');
     }
     if(p==='venFavoritos'){const b=JSON.parse(opts.body);assert.equal(b.codigoEO,'EO021');if(b.marcado)favoriteIds.add(b.articuloId);else favoriteIds.delete(b.articuloId);data={articuloId:b.articuloId,marcado:b.marcado}}
     if(p==='venPedidos')data=[];
+    if(p==='venVentaDirecta'){
+      const b=JSON.parse(opts.body);assert.equal(b.codigoEO,'EO021');calls.push({p,b});
+      if(b.operacion==='inicio')data={iniciado:true,puntos:[{id:'PDV_test',nombre:'Mi PDV',activo:true,ventaGeneral:true,ventaRegistrado:true}],stock:[{pdvId:'PDV_test',articuloId:'p1',cantidad:3}],productos:[item,item2],mediosPagoDirecto:['EFECTIVO']};
+      if(b.operacion==='identificar')data={nombre:'Cliente prueba',codigoCliente:'CLI-ABCDEF1234'};
+      if(b.operacion==='miQR')data={codigo:'V1.ABCDEF1234.t7y2no.AbCdEf0123456789',expira:Date.now()+180000};
+      if(b.operacion==='venta'){assert.equal(b.medio,'EFECTIVO');assert.equal(b.confirmado,true);assert.equal(b.totalEsperado,10000);data={venta:{folio:'PDV-TEST',modo:b.modo,estado:'CONFIRMADA',medio:b.medio,lineas:[{titulo:item.titulo,cantidad:1,importeCentavos:10000}],totalCentavos:10000,fecha:new Date().toISOString(),fidelidad:{puntos:0,avances:[]}},contexto:{iniciado:true,puntos:[{id:'PDV_test',nombre:'Mi PDV',activo:true,ventaGeneral:true,ventaRegistrado:true}],stock:[{pdvId:'PDV_test',articuloId:'p1',cantidad:2}],productos:[item,item2],mediosPagoDirecto:['EFECTIVO']}};}
+      if(['historial','misCompras'].includes(b.operacion))data={ventas:[],siguiente:null};
+    }
     if(p==='venEntregaOpciones'){assert.equal(JSON.parse(opts.body).codigoEO,'EO021');data={modalidades:['RECOLECCION'],lugares:[{id:'L1',nombre:'Local de prueba',direccion:'Dirección simulada',latitud:20,longitud:-100}],minFecha:'2027-01-04',maxFecha:'2027-02-03',zonaHoraria:'America/Mexico_City'};}
     if(p==='venDisponibilidad'){const b=JSON.parse(opts.body);assert.equal(b.entrega.lugarId,'L1');assert.equal(b.entrega.fecha,delivery.fecha);data={franjas:[slot]};}
     if(p==='venReservarEntrega'){const b=JSON.parse(opts.body);calls.push({p,b});assert.equal(b.entrega.hora,'10:00');data={reservaId:'reserva-123',expiraUtc:'2027-01-04T15:10:00Z',entrega:delivery,subtotalCentavos:10000,totalCentavos:10000};}
@@ -35,7 +43,7 @@ async function make(token,eo='EO021',shared=new Map(),options={}){
     return {ok:status===200,status,json:async()=>status===200?{ok:true,data}:{ok:false,code:status===401?'SESSION_EXPIRED':'EO_MISMATCH',mensaje:'Otra EO'}}};
   const localStorage={setItem:(k,v)=>shared.set(k,v),getItem:k=>shared.get(k)||null,removeItem:k=>shared.delete(k)};
   const context={document,URL,URLSearchParams,Intl,location:loc,history:{replaceState(){}},localStorage,sessionStorage:{setItem:(k,v)=>storage.set(k,v),getItem:k=>storage.get(k)||null,removeItem:k=>storage.delete(k)},fetch,crypto:require('node:crypto').webcrypto,setTimeout:()=>0,clearTimeout:()=>{},window:{localStorage,innerHeight:700,addEventListener:(k,f)=>events[k]=f,removeEventListener(){}},console};
-  vm.createContext(context);vm.runInContext(code+'\n;globalThis.test={boot,cards,openDetail,articleDescription,descriptionMarkup,descriptionButton,openDescription,closeDescription,setFavorite,setView,searchCatalog,toggleFavorite,canOperate,identity:()=>identity,eo:()=>eo,add,showCart,startCheckout,modeChanged,querySlots,showQuote,reserveSlot,submitOrder,cartCount,login,refreshContext,api,token:()=>token};',context);
+  vm.createContext(context);vm.runInContext(code+'\n;globalThis.test={boot,cards,openDetail,articleDescription,descriptionMarkup,descriptionButton,openDescription,closeDescription,setFavorite,setView,searchCatalog,toggleFavorite,canOperate,identity:()=>identity,eo:()=>eo,add,showCart,startCheckout,modeChanged,querySlots,showQuote,reserveSlot,submitOrder,cartCount,login,refreshContext,api,token:()=>token,go,canSell,qrMatrix,showMyQR,loadDirect,addDirectLine,setDirectMode,verifyDirectBuyer,confirmDirectSale,sendDirectSale,loadDirectHistory};',context);
   await context.test.boot();return {t:context.test,get,storage,shared,events,docEvents,reloaded:()=>reloaded,destination:()=>destination};
 }
 (async()=>{
@@ -70,5 +78,11 @@ x=await make('','EO021',persistent,{logoutDone:true});assert(!x.t.canOperate());
 x=await make('expired','EO021');assert(!x.t.canOperate());assert(x.destination().includes('/sys-autenticacion?'));assert(!x.shared.has('scad_ven_session_v1'));
 const race=new Map([['scad_ven_session_v1',JSON.stringify({v:1,eo:'EO021',token:'usu'})]]);
 x=await make('','EO021',race,{logoutDuring:true});assert(!x.t.canOperate());assert(!race.has('scad_ven_session_v1'));
+x=await make('usu');assert.equal(x.get('#directSaleTab').hidden,true);assert.equal(x.t.canSell(),false);await x.t.go('cuenta');await x.t.showMyQR();assert.match(x.get('#buyerQR').innerHTML,/QR de identificación/);assert.equal(x.t.qrMatrix('V1.ABCDEF1234.t7y2no.AbCdEf0123456789').length,29);
+x=await make('adm');assert.equal(x.get('#directSaleTab').hidden,true);
+x=await make('pdv');assert.equal(x.get('#directSaleTab').hidden,false);assert.equal(x.get('#adminPanel').hidden,true);await x.t.go('venta');assert.match(x.get('#app').innerHTML,/Mi PDV/);assert.match(x.get('#app').innerHTML,/3 disp\./);assert.doesNotMatch(x.get('#app').innerHTML,/Segundo artículo/);assert.doesNotMatch(x.get('#app').innerHTML,/Transferencia bancaria/);
+x.t.setDirectMode('REGISTRADO');await x.t.verifyDirectBuyer('CLI-ABCDEF1234');assert.match(x.get('#app').innerHTML,/Cliente prueba/);
+x.t.setDirectMode('GENERAL');x.get('#directItem').value='p1';x.get('#directCount').value='1';x.t.addDirectLine({preventDefault(){}});x.get('#directMethod').value='EFECTIVO';x.get('#directPaid').checked=true;await x.t.confirmDirectSale({preventDefault(){}});assert.match(x.get('#app').innerHTML,/PDV-TEST/);assert.equal(x.storage.has('scad_ven_pdv_pending'),false);assert.equal(calls.filter(x=>x.p==='venVentaDirecta'&&x.b.operacion==='venta').at(-1).b.codigoCliente,'');
+x=await make('adm-pdv');assert.equal(x.get('#directSaleTab').hidden,false);assert.equal(x.get('#adminPanel').hidden,false);
 console.log('Pruebas cliente simuladas OK: identidad, ausencia de selector/banner, corazón en esquina, descripción, detalle, USU/ADM, filtro, persistencia, aislamiento por EO, checkout, reserva y creación de pedido');
 })().catch(e=>{console.error(e);process.exit(1)});
