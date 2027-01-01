@@ -1,6 +1,7 @@
-// SCaD VENTAS · PWA cliente · v0.1.6-dev · sesión persistente SYS e identidad
+// SCaD VENTAS · PWA cliente · v0.1.7-dev · venta directa PDV
 'use strict';
 const BASE='https://www.scad.mx/_functions/',APP='VEN',$=s=>document.querySelector(s),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),money=n=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(n/100);
+let direct=null,directCart=[],directMode='',directBuyer=null,directPending=null,directReceipt=null,directBusy=false,directMsg='',scanStream=null,scanGeneration=0,directHistoryCursor=null,buyerHistoryCursor=null,qrDisplaySequence=0;
 const SESSION_KEY='scad_ven_session_v1',LEGACY_KEY='scad_ven_token';
 const storageGet=(storage,key)=>{try{return storage.getItem(key)||''}catch{return ''}};
 const storageSet=(storage,key,value)=>{try{storage.setItem(key,value);return true}catch{return false}};
@@ -42,7 +43,7 @@ function toggleIdentityMenu(){
   else closeIdentityMenu();
 }
 function resetIdentity({remove=false,all=false}={}){
-  const previous=token;sessionEpoch++;token='';identity=null;sessionExp=0;authenticatedAt=0;favoritos.clear();favoritosBusy.clear();vistaFavoritos=false;
+  const previous=token;stopQRScanner();direct=null;directCart=[];directBuyer=null;directPending=null;directReceipt=null;directMode='';directBusy=false;directMsg='';if(page==='venta')page='catalogo';sessionEpoch++;token='';identity=null;sessionExp=0;authenticatedAt=0;favoritos.clear();favoritosBusy.clear();vistaFavoritos=false;
   if(remove){const s=savedSession();if(all||s?.token===previous)storageRemove(local(),SESSION_KEY);storageRemove(temporary(),LEGACY_KEY);}
   closeIdentityMenu();syncIdentity();
 }
@@ -109,6 +110,7 @@ function login(logout=false){
   const ret=new URL(location.origin+'/');ret.searchParams.set('eo',eo);
   const u=new URL('https://www.scad.mx/sys-autenticacion');u.searchParams.set('app',APP);u.searchParams.set('returnUrl',ret.href);
   if(logout){
+    storageRemove(temporary(),'scad_ven_pdv_pending');
     resetIdentity({remove:true,all:true});
     for(const k of ['scad_ven_pending_favorite','scad_ven_hold','scad_ven_renew_redirect'])storageRemove(temporary(),k);
     cart={};hold=null;requestId=null;count();closeCart();render();
@@ -158,6 +160,8 @@ function syncIdentity(){
   $('#identityMenuName').textContent=active?name:'';
   if(!active)closeIdentityMenu();
   $('#adminPanel').hidden=!(active&&identity.puedeAdministrar===true);
+  $('#directSaleTab').hidden=!(active&&identity.puedeVender===true);
+  if(page==='venta'&&!canSell()){stopQRScanner();page='catalogo';direct=null;directCart=[];directBuyer=null;directPending=null;directReceipt=null;directMode='';render();}
   $('#brandName').textContent=catalog?.config?.nombreComercial||'SCaD VENTAS';
   const logo=$('#brandLogo'),brandUrl=catalog?.config?.logoUrl||'';
   logo.onerror=()=>{logo.hidden=true};logo.hidden=!brandUrl;if(brandUrl)logo.src=brandUrl;else logo.removeAttribute('src');
@@ -202,10 +206,11 @@ async function loadCatalog(code){
     }catch{sessionStorage.removeItem('scad_ven_pending_favorite')}
   }catch(e){syncIdentity();error(e)}
 }
-function go(p){closeDescription();page=p;for(const b of document.querySelectorAll('[data-page]'))b.classList.toggle('sel',b.dataset.page===p);if(p==='pedidos')return orders();render()}
+function go(p){qrDisplaySequence++;if(p==='venta'&&!canSell())return toast('Rol PDV requerido.');stopQRScanner();closeDescription();page=p;for(const b of document.querySelectorAll('[data-page]'))b.classList.toggle('sel',b.dataset.page===p);if(p==='pedidos')return orders();if(p==='venta')return loadDirect();render()}
 function render(){
   closeDescription();
   if(page==='cuenta')return account();
+  if(page==='venta')return renderDirect();
   if(page!=='catalogo')return;
   if(!catalog){$('#app').innerHTML='<div class="empty">Abre el enlace de tu comercio para consultar su catálogo.</div>';return}
   $('#app').innerHTML='<div class="catalog-tools"><input type="search" placeholder="Buscar productos o servicios" aria-label="Buscar productos o servicios" value="'+esc(filter)+'" oninput="searchCatalog(this.value)"><div class="catalog-filter" role="group" aria-label="Filtro de catálogo"><button id="allProducts" onclick="setView(false)" aria-pressed="'+(!vistaFavoritos)+'" class="'+(!vistaFavoritos?'sel':'')+'">Todos</button><button id="onlyFavorites" onclick="setView(true)" aria-pressed="'+vistaFavoritos+'" class="'+(vistaFavoritos?'sel':'')+'">Favoritos</button></div></div><div id="cards" class="grid">'+cards()+'</div>';
@@ -434,7 +439,119 @@ async function submitOrder(){
   catch(e){checkoutStatus(e.message);if(!e.status||e.status>=500){hold.recovered=true;}}
   finally{busy=false;lockDelivery(false);}
 }
-async function orders(){if(!canOperate()){$('#app').innerHTML='<h1>Mis pedidos</h1><div class="empty">Inicia sesión o regístrate mediante SYS para continuar.</div><button style="margin-top:12px" onclick="login()">Ingresar / registrarme</button>';return;}$('#app').innerHTML='<p class="note">Consultando pedidos…</p>';try{const os=await api('venPedidos',null,true);if(page!=='pedidos')return;$('#app').innerHTML='<h1>Mis pedidos</h1>'+(os.length?os.map(o=>'<section class="panel"><div class="row"><b>'+esc(o.folio)+'</b><span class="badge">'+esc(o.estado)+'</span></div>'+o.lineas.map(l=>'<div class="line"><span>'+l.cantidad+' × '+esc(l.titulo)+'</span><b>'+money(l.importeCentavos)+'</b></div>').join('')+'<p style="margin-top:13px"><b>Total: '+money(o.totalCentavos)+'</b> · '+esc(modalidades[o.modalidad]||o.modalidad)+'</p>'+deliverySummary(o.entrega)+(o.estadoEntrega?'<p class="badge">'+esc(o.estadoEntrega)+'</p>':'')+'</section>').join(''):'<div class="empty">Sin pedidos registrados.</div>')}catch(e){error(e)}}
-function account(){$('#app').innerHTML='<h1>Mi cuenta</h1>'+(canOperate()?'<section class="panel"><h2>'+esc(identity.nombre||'Cliente')+'</h2><p>'+esc(identity.nombreEO)+' · '+esc(identity.codigoCliente)+'</p></section>':'<div class="empty">Utiliza tu cuenta SCaD para registrarte como USU de un comercio.</div><button style="margin-top:13px" onclick="login()">Ingresar / registrarme</button>')+'<div class="note" style="margin-top:14px">Los programas de fidelidad se habilitarán por comercio en una siguiente versión.</div>'}
+async function orders(){if(!canOperate()){$('#app').innerHTML='<h1>Mis pedidos</h1><div class="empty">Inicia sesión o regístrate mediante SYS para continuar.</div><button style="margin-top:12px" onclick="login()">Ingresar / registrarme</button>';return;}$('#app').innerHTML='<p class="note">Consultando pedidos…</p>';try{const os=await api('venPedidos',null,true);if(page!=='pedidos')return;$('#app').innerHTML='<h1>Mis pedidos</h1>'+(os.length?os.map(o=>'<section class="panel"><div class="row"><b>'+esc(o.folio)+'</b><span class="badge">'+esc(o.estado)+'</span></div>'+o.lineas.map(l=>'<div class="line"><span>'+l.cantidad+' × '+esc(l.titulo)+'</span><b>'+money(l.importeCentavos)+'</b></div>').join('')+'<p style="margin-top:13px"><b>Total: '+money(o.totalCentavos)+'</b> · '+esc(modalidades[o.modalidad]||o.modalidad)+'</p>'+deliverySummary(o.entrega)+(o.estadoEntrega?'<p class="badge">'+esc(o.estadoEntrega)+'</p>':'')+'</section>').join(''):'<div class="empty">Sin pedidos registrados.</div>')+'<section class="panel"><h2>Compras directas</h2><div id="buyerHistory"></div><button id="buyerHistoryMore" hidden onclick="loadBuyerHistory(false)">Ver anteriores</button></section>';await loadBuyerHistory(true)}catch(e){error(e)}}
+function account(){$('#app').innerHTML='<h1>Mi cuenta</h1>'+(canOperate()?'<section class="panel"><h2>'+esc(identity.nombre||'Cliente')+'</h2><p>'+esc(identity.nombreEO)+' · '+esc(identity.codigoCliente)+'</p>'+(identity.codigoCliente?'<button onclick="showMyQR()" type="button">Mostrar QR de comprador</button><div id="buyerQR" aria-live="polite"></div>':'')+'</section>':'<div class="empty">Utiliza tu cuenta SCaD para registrarte como USU de un comercio.</div><button style="margin-top:13px" onclick="login()">Ingresar / registrarme</button>')+'<div class="note" style="margin-top:14px">Los beneficios de tus compras directas se consultan en Mis pedidos. El canje de recompensas aún no está habilitado.</div>'}
 $('#modal').oncancel=e=>{e.preventDefault();closeCart();};
+// Venta directa: toda autorización y precios se validan de nuevo en el servidor.
+const canSell=()=>canOperate()&&identity.puedeVender===true;
+const manualMethods={EFECTIVO:'Efectivo',TRANSFERENCIA:'Transferencia bancaria',TARJETA_EXTERNA:'Tarjeta / terminal externa',MERCADO_PAGO_EXTERNO:'Mercado Pago externo'};
+const pdvRequest=(operacion,fields={})=>api('venVentaDirecta',{operacion,codigoEO:eo,...fields},true);
+const directPoint=()=>direct?.puntos?.[0];
+const directQty=id=>direct?.stock?.find(x=>x.pdvId===directPoint()?.id&&x.articuloId===id)?.cantidad||0;
+const directItems=()=>direct?.productos?.filter(p=>p.activo&&(p.tipo==='SERVICIO'||directQty(p.id)>0))||[];
+const directTotal=()=>directCart.reduce((n,l)=>n+l.cantidad*l.unitario,0);
+const saleLines=v=>(v.lineas||[]).map(l=>'<div class="line"><span>'+esc(l.cantidad)+' × '+esc(l.titulo)+'</span><b>'+money(l.importeCentavos)+'</b></div>').join('');
+function saleRecord(v,buyer=false){return '<article class="sale-record"><div class="row"><b>'+esc(v.folio)+'</b><span class="badge">'+esc(v.estado)+'</span></div><small>'+esc(new Date(v.fecha).toLocaleString('es-MX'))+' · '+esc(manualMethods[v.medio]||v.medio)+(buyer?'':' · '+(v.modo==='GENERAL'?'Público general':'Comprador registrado'))+'</small>'+saleLines(v)+'<p><b>'+money(v.totalCentavos)+'</b>'+(v.modo==='REGISTRADO'?' · '+esc(v.fidelidad?.puntos||0)+' puntos registrados':'')+'</p>'+((v.fidelidad?.avances||[]).length?'<small>'+esc(v.fidelidad.avances.reduce((n,a)=>n+a.unidades,0))+' unidades participantes en recompensas</small>':'')+'</article>';}
+async function loadBuyerHistory(reset){
+ if(!canOperate()||!identity.codigoCliente||page!=='pedidos'||!$('#buyerHistory'))return;
+ if(reset){buyerHistoryCursor=null;$('#buyerHistory').textContent='Consultando compras directas…';}
+ try{const r=await pdvRequest('misCompras',{cursor:buyerHistoryCursor});if(page!=='pedidos')return;if(reset)$('#buyerHistory').innerHTML='';$('#buyerHistory').innerHTML+=r.ventas.map(v=>saleRecord(v,true)).join('')||'<p class="note">No hay compras directas en este tramo del historial.</p>';buyerHistoryCursor=r.siguiente;$('#buyerHistoryMore').hidden=!buyerHistoryCursor;}
+ catch(e){if(page==='pedidos')$('#buyerHistory').textContent=e.message;}
+}
+async function showMyQR(){
+ if(!canOperate()||!identity.codigoCliente)return;
+ const epoch=sessionEpoch,sequence=++qrDisplaySequence;$('#buyerQR').textContent='Generando QR…';
+ try{const r=await pdvRequest('miQR');if(page!=='cuenta'||epoch!==sessionEpoch||sequence!==qrDisplaySequence)return;
+  const matrix=qrMatrix(r.codigo);const path=matrix.flatMap((row,y)=>row.map((v,x)=>v?'M'+(x+4)+' '+(y+4)+'h1v1h-1z':'')).join('');
+  $('#buyerQR').innerHTML='<div class="qr-identity"><svg role="img" aria-label="QR de identificación del comprador" viewBox="0 0 37 37" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges"><rect width="37" height="37" fill="white"/><path d="'+path+'" fill="black"/></svg><p>Válido por 3 minutos. Muéstralo al PDV.</p><small>Código manual: '+esc(identity.codigoCliente)+'</small></div>';
+  setTimeout(()=>{if(epoch===sessionEpoch&&sequence===qrDisplaySequence&&page==='cuenta'&&Date.now()>=r.expira&&$('#buyerQR'))$('#buyerQR').textContent='El QR venció. Genera uno nuevo.';},Math.max(0,r.expira-Date.now()));
+ }catch(e){if(page==='cuenta')$('#buyerQR').textContent=e.message;}
+}
+// QR Model 2, versión 3-L, modo byte ASCII, máscara 0. 55 datos, 15 Reed–Solomon.
+function qrMatrix(value){
+ if(!/^[\x20-\x7E]{1,53}$/.test(value))throw Error('Código QR no válido.');
+ const bits=[],put=(n,k)=>{for(let i=k-1;i>=0;i--)bits.push((n>>>i)&1);};
+ put(4,4);put(value.length,8);for(const c of value)put(c.charCodeAt(0),8);put(0,Math.min(4,440-bits.length));while(bits.length%8)bits.push(0);
+ const words=[];for(let i=0;i<bits.length;i+=8)words.push(bits.slice(i,i+8).reduce((n,b)=>n*2+b,0));for(let i=0;words.length<55;i++)words.push(i%2?17:236);
+ const mul=(a,b)=>{let c=0;for(let i=0;i<8;i++){if(b&1)c^=a;b>>>=1;a=(a<<1)^((a&128)?285:0);}return c;};
+ let gen=[1],root=1;for(let i=0;i<15;i++){const next=Array(gen.length+1).fill(0);gen.forEach((g,j)=>{next[j]^=g;next[j+1]^=mul(g,root);});gen=next;root=mul(root,2);}
+ const ecc=Array(15).fill(0);for(const v of words){const k=v^ecc.shift();ecc.push(0);for(let i=0;i<15;i++)ecc[i]^=mul(gen[i+1],k);}
+ const data=words.concat(ecc),size=29,m=Array.from({length:size},()=>Array(size).fill(false)),f=m.map(r=>r.slice());
+ const set=(x,y,v)=>{if(x>=0&&y>=0&&x<size&&y<size){m[y][x]=!!v;f[y][x]=true;}};
+ for(let i=0;i<size;i++){set(6,i,i%2===0);set(i,6,i%2===0);}
+ for(const [cx,cy] of [[3,3],[size-4,3],[3,size-4]])for(let y=-4;y<=4;y++)for(let x=-4;x<=4;x++){const d=Math.max(Math.abs(x),Math.abs(y));set(cx+x,cy+y,d!==2&&d!==4);}
+ for(let y=-2;y<=2;y++)for(let x=-2;x<=2;x++)set(22+x,22+y,Math.max(Math.abs(x),Math.abs(y))!==1);
+ const format=0x77C4,bit=i=>(format>>>i)&1;
+ for(let i=0;i<=5;i++)set(8,i,bit(i));set(8,7,bit(6));set(8,8,bit(7));set(7,8,bit(8));for(let i=9;i<15;i++)set(14-i,8,bit(i));for(let i=0;i<8;i++)set(size-1-i,8,bit(i));for(let i=8;i<15;i++)set(8,size-15+i,bit(i));set(8,size-8,true);
+ let k=0;for(let right=size-1;right>=1;right-=2){if(right===6)right=5;for(let z=0;z<size;z++){const y=((right+1)&2)===0?size-1-z:z;for(let j=0;j<2;j++){const x=right-j;if(!f[y][x]){const v=k<data.length*8?((data[k>>>3]>>>(7-(k&7)))&1):0;m[y][x]=!!(v^((x+y)%2===0));k++;}}}}
+ return m;
+}
+function stopQRScanner(){scanGeneration++;if(scanStream){for(const track of scanStream.getTracks())track.stop();scanStream=null;}}
+async function scanBuyerQR(){
+ stopQRScanner();const generation=scanGeneration;
+ if(!canSell()||page!=='venta')return;
+ if(typeof BarcodeDetector==='undefined'||!navigator.mediaDevices?.getUserMedia){directMsg='Escaneo no compatible con este navegador. Introduce el código manual del comprador.';renderDirect();return;}
+ try{let formats=await BarcodeDetector.getSupportedFormats();if(!formats.includes('qr_code'))throw Error('Escaneo QR no disponible');
+  const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+  if(generation!==scanGeneration||page!=='venta'){stream.getTracks().forEach(t=>t.stop());return;}
+  scanStream=stream;const video=$('#scanVideo');video.hidden=false;video.srcObject=stream;await video.play();
+  const detector=new BarcodeDetector({formats:['qr_code']});
+  const read=async()=>{if(generation!==scanGeneration||page!=='venta'||!scanStream)return;try{const found=await detector.detect(video);if(generation!==scanGeneration||page!=='venta')return;const code=found.find(x=>x.rawValue.startsWith('V1.'));if(code){stopQRScanner();await verifyDirectBuyer(code.rawValue);return;}}catch{}setTimeout(read,250);};read();
+ }catch{stopQRScanner();if(page==='venta'){directMsg='No fue posible leer el QR. Usa el código manual del comprador.';renderDirect();}}
+}
+async function loadDirect(){
+ if(!canSell())return;$('#app').innerHTML='<p class="note">Consultando tu punto de venta…</p>';
+ const epoch=sessionEpoch;
+ try{const r=await pdvRequest('inicio');if(page!=='venta'||epoch!==sessionEpoch||!canSell())return;direct=r;
+  if(!directMode||directMode==='GENERAL'&&directPoint()?.ventaGeneral===false||directMode==='REGISTRADO'&&directPoint()?.ventaRegistrado===false)directMode=directPoint()?.ventaGeneral!==false?'GENERAL':'REGISTRADO';
+  try{const p=JSON.parse(storageGet(temporary(),'scad_ven_pdv_pending')||'null');if(p?.eo===eo&&p.pdvId===directPoint()?.id&&p.body?.requestId)directPending=p.body;}catch{}
+  renderDirect();
+ }catch(e){if(page==='venta'){if(e.code==='PDV_REQUIRED'){await refreshContext().catch(()=>{});if(!canSell())return;}$('#app').innerHTML='<div class="error">'+esc(e.message)+'</div><button onclick="loadDirect()">Reintentar</button>';}}
+}
+function renderDirect(){
+ stopQRScanner();if(!canSell()||page!=='venta')return;
+ const p=directPoint();if(!direct){$('#app').innerHTML='<button onclick="loadDirect()">Consultar PDV</button>';return;}
+ const history='<section class="panel"><h2>Mis ventas</h2><div id="pdvHistory"></div><button class="secondary" onclick="loadDirectHistory(true)">Consultar historial</button><button id="pdvHistoryMore" hidden onclick="loadDirectHistory(false)">Ver anteriores</button></section>';
+ const heading='<div class="row"><h1>Venta directa</h1><button class="secondary" onclick="loadDirect()">Actualizar</button></div><p class="note">'+esc(p?.nombre||'PDV')+'</p>';
+ if(directPending){$('#app').innerHTML=heading+'<section class="panel"><h2>Confirmación pendiente</h2><p>Reintenta la misma solicitud para evitar registrar dos veces el pago.</p><button onclick="sendDirectSale()" '+(directBusy?'disabled':'')+'>Verificar / reintentar venta</button><p role="status">'+esc(directMsg)+'</p></section>'+history;return;}
+ const receipt=directReceipt?'<section class="panel"><h2>Venta registrada</h2>'+saleRecord(directReceipt)+'</section>':'';
+ if(!direct.iniciado||!p||!p.activo){$('#app').innerHTML=heading+receipt+'<div class="note">El administrador debe inicializar y asignar inventario a tu PDV.</div>'+history;return;}
+ if(p.ventaGeneral===false&&p.ventaRegistrado===false){$('#app').innerHTML=heading+receipt+'<div class="note">La EO no habilitó tipos de venta para este PDV.</div>'+history;return;}
+ const methods=direct.mediosPagoDirecto||[],opts=directItems();
+ $('#app').innerHTML=heading+receipt+'<section class="panel pdv-panel"><h2>Comprador</h2><div class="row"><button onclick="setDirectMode(\'GENERAL\')" class="'+(directMode==='GENERAL'?'':'secondary')+'" '+(p.ventaGeneral===false?'disabled':'')+'>Público general</button><button onclick="setDirectMode(\'REGISTRADO\')" class="'+(directMode==='REGISTRADO'?'':'secondary')+'" '+(p.ventaRegistrado===false?'disabled':'')+'>Registrado</button></div>'+
+ (directMode==='REGISTRADO'?'<div class="direct-buyer"><input id="buyerCode" placeholder="Código del comprador" aria-label="Código del comprador" autocomplete="off" value="'+esc(directBuyer?.codigoCliente||'')+'" oninput="directBuyer=null;$(\'#buyerVerified\').textContent=\'Identifica al comprador\'"><button class="secondary" onclick="verifyDirectBuyer($(\'#buyerCode\').value)">Verificar</button><button class="secondary" onclick="scanBuyerQR()">Escanear QR</button></div><video id="scanVideo" muted playsinline hidden></video><p id="buyerVerified" role="status">'+esc(directBuyer?.nombre||'Identifica al comprador')+'</p>':'<small>Sin historial personal ni beneficios de fidelidad.</small>')+'</section>'+
+ '<section class="panel pdv-panel"><h2>Productos y servicios</h2><form class="direct-add" onsubmit="addDirectLine(event)"><select id="directItem" required aria-label="Artículo"><option value="">Selecciona un artículo</option>'+opts.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.titulo)+' · '+money(x.precioCentavos)+(x.tipo==='PRODUCTO'?' · '+directQty(x.id)+' disp.':'')+'</option>').join('')+'</select><input id="directCount" type="number" min="1" max="100" value="1" required aria-label="Cantidad"><button '+(!opts.length?'disabled':'')+'>Agregar</button></form>'+
+ (directCart.length?directCart.map(l=>'<div class="line"><span>'+esc(l.cantidad)+' × '+esc(l.titulo)+'</span><b>'+money(l.unitario*l.cantidad)+'</b><button class="secondary" type="button" data-item="'+esc(l.id)+'" onclick="removeDirectLine(this.dataset.item)">Quitar</button></div>').join(''):'<p class="empty">Sin artículos agregados.</p>')+'<h2>Total: '+money(directTotal())+'</h2></section>'+
+ '<section class="panel pdv-panel"><h2>Pago recibido</h2>'+(methods.length?'<form onsubmit="confirmDirectSale(event)"><label>Medio de pago<select id="directMethod" required><option value="">Seleccionar</option>'+methods.map(x=>'<option value="'+esc(x)+'">'+esc(manualMethods[x]||x)+'</option>').join('')+'</select></label><label class="direct-check"><input type="checkbox" id="directPaid" required> Confirmo haber recibido el pago completo.</label><button '+(!directCart.length||directBusy?'disabled':'')+'>Registrar venta</button></form>':'<div class="note">La EO debe habilitar medios de pago recibidos en el panel.</div>')+'<p role="status">'+esc(directMsg)+'</p></section>'+history;
+}
+function setDirectMode(mode){if(directBusy||directPending)return;directMode=mode;directBuyer=null;directMsg='';renderDirect();}
+async function verifyDirectBuyer(code){
+ if(!canSell()||directBusy||!code.trim())return;
+ stopQRScanner();directBusy=true;directMsg='';directBuyer=null;
+ try{const r=await pdvRequest('identificar',{codigoCliente:code.trim()});if(page==='venta')directBuyer=r;}catch(e){directMsg=e.message;}finally{directBusy=false;if(page==='venta')renderDirect();}
+}
+function addDirectLine(e){e.preventDefault();if(directBusy||directPending)return;const id=$('#directItem').value,n=Number($('#directCount').value),p=directItems().find(x=>x.id===id),old=directCart.find(x=>x.id===id),total=n+(old?.cantidad||0);if(!p||!Number.isSafeInteger(n)||n<1||total>100||p.tipo==='PRODUCTO'&&total>directQty(id)){directMsg='Cantidad no disponible.';renderDirect();return;}if(old)old.cantidad=total;else directCart.push({id,titulo:p.titulo,cantidad:n,unitario:p.precioCentavos});directMsg='';renderDirect();}
+function removeDirectLine(id){if(directBusy||directPending)return;directCart=directCart.filter(x=>x.id!==id);renderDirect();}
+function confirmDirectSale(e){
+ e.preventDefault();if(!canSell()||directBusy||directPending||!directCart.length)return;
+ if(directMode==='REGISTRADO'&&!directBuyer){directMsg='Identifica al comprador antes de registrar el pago.';renderDirect();return;}
+ const medio=$('#directMethod').value;if(!direct.mediosPagoDirecto.includes(medio)||!$('#directPaid').checked){directMsg='Selecciona el medio y confirma la recepción del pago.';renderDirect();return;}
+ directPending={requestId:crypto.randomUUID(),modo:directMode,codigoCliente:directMode==='REGISTRADO'?directBuyer.codigoCliente:'',medio,confirmado:true,lineas:directCart.map(({id,cantidad})=>({id,cantidad})),totalEsperado:directTotal()};
+ storageSet(temporary(),'scad_ven_pdv_pending',JSON.stringify({eo,pdvId:directPoint().id,body:directPending}));return sendDirectSale();
+}
+async function sendDirectSale(){
+ if(!canSell()||!directPending||directBusy)return;
+ directBusy=true;directMsg='Registrando…';renderDirect();
+ const epoch=sessionEpoch;
+ try{const r=await pdvRequest('venta',directPending);if(epoch!==sessionEpoch)return;directReceipt=r.venta;direct=r.contexto;directPending=null;storageRemove(temporary(),'scad_ven_pdv_pending');directCart=[];directBuyer=null;directMsg='Venta confirmada.';}
+ catch(e){if(epoch!==sessionEpoch)return;directMsg=e.message;if(e.status&&e.status<500&&e.code!=='REINTENTAR'&&e.code!=='AUTH_REQUIRED'&&e.code!=='PDV_REQUIRED'&&e.code!=='SOLICITUD'){directPending=null;storageRemove(temporary(),'scad_ven_pdv_pending');}if(e.code==='PDV_REQUIRED')await refreshContext().catch(()=>{});}
+ finally{if(epoch===sessionEpoch){directBusy=false;if(page==='venta')renderDirect();}}
+}
+async function loadDirectHistory(reset){
+ if(!canSell()||page!=='venta')return;
+ if(reset){directHistoryCursor=null;$('#pdvHistory').textContent='Consultando ventas…';}
+ try{const r=await pdvRequest('historial',{cursor:directHistoryCursor});if(page!=='venta')return;if(reset)$('#pdvHistory').innerHTML='';$('#pdvHistory').innerHTML+=r.ventas.map(v=>saleRecord(v)).join('')||'<p class="note">Sin ventas en este tramo del historial.</p>';directHistoryCursor=r.siguiente;$('#pdvHistoryMore').hidden=!directHistoryCursor;}
+ catch(e){if(page==='venta')$('#pdvHistory').textContent=e.message;}
+}
+
 boot();
