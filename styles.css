@@ -26,3 +26,14 @@ header #identity span,header #identityMenu span{letter-spacing:normal;font-size:
 
 
 .identity-menu button svg{width:18px;height:18px;flex:0 0 18px;color:#526981}.product-actions{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.65fr);gap:6px;align-items:stretch}.product-actions button{min-width:0;padding:9px 7px;font-size:13px;line-height:1.25}.detail-price+.product-actions{margin-top:12px}@media(max-width:620px){.product-actions{grid-template-columns:1fr}.product-actions button{padding:9px 6px}}
+
+/* PDV: navegación de operación dentro de la app; sin accesos administrativos. */
+.pdv-heading{margin-bottom:12px}.pdv-heading p{font-size:13px;color:#526981;margin-top:3px;overflow-wrap:anywhere}
+.pdv-tabs{display:flex;gap:4px;flex-wrap:wrap;background:white;border:1px solid #d6e0ea;border-radius:6px;padding:5px;margin-bottom:14px}
+.pdv-tabs button{background:transparent;color:#526981;font-size:14px;flex:1;white-space:nowrap}.pdv-tabs button.sel{background:#e3edf7;color:#173b64}
+.pdv-buyer-options{display:flex;gap:8px;flex-wrap:wrap}.pdv-buyer-options button{flex:1;min-width:130px}
+.pdv-sale-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:14px;align-items:start}.pdv-sale-grid .panel{margin-top:0}
+.pdv-stock-list .line span{overflow-wrap:anywhere;min-width:0}.pdv-stock-list .badge{white-space:nowrap}
+.direct-buyer{grid-template-columns:auto minmax(0,1fr) auto}.pdv-panel [role=status]:empty{display:none}
+#buyerQRModal{width:min(380px,92vw);color:#19314b;box-sizing:border-box}#buyerQRModal .qr-identity{justify-items:center;text-align:center;padding:18px 0;min-height:60px}#buyerQRModal .qr-identity svg{width:min(270px,100%);max-height:45vh;border:0}#buyerQRModal>button{width:100%}
+@media(max-width:720px){.pdv-sale-grid{grid-template-columns:1fr;gap:0}}@media(max-width:520px){.pdv-tabs button{font-size:13px;padding:9px 6px}.direct-buyer{grid-template-columns:minmax(0,1fr) auto}.direct-buyer button:first-child{grid-column:1/-1}.direct-buyer input{grid-column:auto}}
