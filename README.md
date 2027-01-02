@@ -1,6 +1,6 @@
 # SCaD VENTAS · Cliente web
 
-APP `VEN` · v0.1.6-dev · Publicado y verificado. Dominio: `ventas.scad.mx`.
+APP `VEN` · v0.1.7-dev · Publicado y verificado. Dominio: `ventas.scad.mx`.
 
 Primera interfaz conectada a los contratos HTTP de Wix y al registro/autenticación SYS. No hay datos de demostración ni pagos. La APP VEN está habilitada en SYS. El catálogo puede consultarse públicamente; el carrito, la solicitud de pedido y el historial requieren registro USU activo y contexto de la EO verificados por el backend. El pago electrónico y la fidelidad aún no son operativos. GitHub Pages publica automáticamente desde main; despliegue autorizado para validar registro y pedidos. No utilizar para cobros reales; manifiesto y distribución PWA común pendientes.
 
@@ -19,5 +19,5 @@ Sesión SYS persistente por EO: se recupera el token firmado de almacenamiento l
 
 Publicación comprobada en ventas.scad.mx/?eo=EO021: v0.1.6-dev, ingreso mediante SYS, avatar, correo de cuenta, menú Cerrar sesión, acceso ADM a Panel, catálogo y reapertura de nueva pestaña conservando la sesión sin nuevo inicio. Cierre de sesión real y renovación con token vencido no ejecutados para preservar la sesión global; cubiertos por pruebas simuladas. Sin compra ni cobro.
 
-### v0.1.7-dev (desarrollo no publicado)
-Módulo Venta directa visible sólo para rol PDV confirmado por backend, comprador por QR temporal o código manual, público general, artículos del inventario propio, registro de pago recibido habilitado por EO, historial propio y compras directas en Mis pedidos. Requiere backend venHttp v0.1.5, venCore v0.1.9-dev, venPdv v0.1.2 y endpoint venVentaDirecta. QR generado localmente; escaneo por BarcodeDetector o código manual si no compatible. No hay cobro electrónico ni canjes. Pruebas simuladas superadas. Pendiente integración y autorización de publicación.
+### v0.1.7-dev (publicada y verificada)
+Módulo Venta directa visible sólo para rol PDV confirmado por backend, comprador por QR temporal o código manual, público general, artículos del inventario propio, registro de pago recibido habilitado por EO, historial propio y compras directas en Mis pedidos. Requiere backend venHttp v0.1.5, venCore v0.1.9-dev, venPdv v0.1.2 y endpoint venVentaDirecta. QR generado localmente; escaneo por BarcodeDetector o código manual si no compatible. No hay cobro electrónico ni canjes. Pruebas simuladas superadas. Publicación autorizada y verificada el 01-ene-2027, Pages #12, commit daf1503dcb0f0bebc3189d60df7a47e2ca26e052. Producción EO021: catálogo, sesión ADM persistente, QR comprador (generación backend), historial de compras directas y ausencia de Venta directa para ADM sin PDV confirmados. Sin venta real, cobro, cambio de inventario ni prueba con cámara física; prueba operativa con PDV pendiente.
