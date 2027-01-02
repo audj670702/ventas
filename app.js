@@ -1,7 +1,7 @@
-// SCaD VENTAS · PWA cliente · v0.1.9-dev · operación PDV y QR de comprador
+// SCaD VENTAS · PWA cliente · v0.1.10-dev · credencial comercial permanente y lector QR
 'use strict';
 const BASE='https://www.scad.mx/_functions/',APP='VEN',$=s=>document.querySelector(s),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),money=n=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(n/100);
-let direct=null,directCart=[],directMode='',directBuyer=null,directPending=null,directReceipt=null,directBusy=false,directMsg='',scanStream=null,scanGeneration=0,directHistoryCursor=null,buyerHistoryCursor=null,qrDisplaySequence=0,qrExpiryTimer=null,qrOwner='',qrFocus=null;
+let direct=null,directCart=[],directMode='',directBuyer=null,directPending=null,directReceipt=null,directBusy=false,directMsg='',scanStream=null,scanGeneration=0,directHistoryCursor=null,buyerHistoryCursor=null,qrOwner='',qrFocus=null,scanTimer=null,decoderPromise=null;
 let directView='venta',directContextSequence=0,directHistorySequence=0,directHistoryBusy=false,directBuyerMsg='',directCode='';
 const SESSION_KEY='scad_ven_session_v1',LEGACY_KEY='scad_ven_token';
 const storageGet=(storage,key)=>{try{return storage.getItem(key)||''}catch{return ''}};
@@ -122,7 +122,7 @@ function login(logout=false){
 }
 $('#identity').onclick=toggleIdentityMenu;
 $('#identityAccount').onclick=()=>{closeIdentityMenu();if(canOperate())go('cuenta');};
-$('#identityQR').onclick=()=>{closeIdentityMenu();return showMyQR($('#identity'));};
+$('#identityQR').onclick=()=>{closeIdentityMenu();return showMyQR($('#identityQR'));};
 $('#identityLogout').onclick=()=>login(true);
 document.addEventListener?.('click',e=>{if(!$('#identityMenu').hidden&&!$('#identityWrap').contains(e.target))closeIdentityMenu();});
 document.addEventListener?.('keydown',e=>{if(e.key==='Escape'&&!$('#identityMenu').hidden){e.preventDefault();closeIdentityMenu(true);}});
@@ -134,8 +134,10 @@ window.addEventListener('storage',e=>{
   location.reload?.();
 });
 document.addEventListener?.('visibilitychange',()=>{
+  if(document.hidden||document.visibilityState==='hidden')cancelBuyerQRScan();
   if(document.visibilityState==='visible'&&token&&Date.now()-authenticatedAt>60000)refreshContext().catch(e=>{if(!e.redirecting&&e.status===401)toast(e.message);});
 });
+window.addEventListener('pagehide',stopQRScanner);
 for(const b of document.querySelectorAll('nav [data-page]'))b.onclick=()=>go(b.dataset.page);
 $('#cart').onclick=showCart;
 $('#adminPanel').onclick=()=>{closeIdentityMenu();if(canOperate()&&identity.puedeAdministrar===true){const u=new URL('https://www.scad.mx/panel-ventas');u.searchParams.set('scadEO',eo);location.assign(u.href)}};
@@ -162,8 +164,8 @@ function syncIdentity(){
   $('#identityEmail').textContent=active?(identity.loginEmail||'Correo no disponible'):'';
   if(!active)closeIdentityMenu();
   $('#adminPanel').hidden=!(active&&identity.puedeAdministrar===true);
-  $('#identityQR').hidden=!(active&&identity.codigoCliente);
-  if($('#buyerQRModal').open&&(!active||qrOwner!==identity.codigoCliente))closeBuyerQR(false);
+  $('#identityQR').hidden=!(active&&commercialCode(identity.codigoComercial));
+  if($('#buyerQRModal').open&&(!active||qrOwner!==identity.codigoComercial))closeBuyerQR(false);
   $('#directSaleTab').hidden=!(active&&identity.puedeVender===true);
   if(!canSell()&&(page==='venta'||direct)){resetDirectUI();direct=null;directCart=[];directBuyer=null;directPending=null;directReceipt=null;directMode='';directBusy=false;directMsg='';if(page==='venta'){page='catalogo';syncNav();render();}}
   $('#brandName').textContent=catalog?.config?.nombreComercial||'SCaD VENTAS';
@@ -384,6 +386,7 @@ function resumeCheckout(){return checkoutKind==='buy'?showBuy():showCart();}
 const fmtTime=(iso,z)=>new Intl.DateTimeFormat('es-MX',{timeZone:z,hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(iso));
 function deliverySummary(e){if(!e)return '';return '<p class="delivery-summary"><b>'+esc(modalidades[e.modalidad]||e.modalidad)+'</b> · '+esc(e.fecha)+' · '+esc(e.hora)+' ('+esc(e.zonaHoraria)+')'+(e.lugar?'<br>'+esc(e.lugar.nombre||'')+' '+esc(e.lugar.direccion):'')+'</p>'; }
 function showCart(){
+  cancelBuyerQRScan();
   if(!requireUSU()||busy)return;checkoutOpen=true;
   if(hold){if(hold.recovered)return recoverHold();renderHold();return;}
   checkoutKind='cart';buyItem=null;resetCheckoutView();
@@ -514,7 +517,11 @@ async function submitOrder(){
   finally{busy=false;lockDelivery(false);}
 }
 async function orders(){if(!canOperate()){$('#app').innerHTML='<h1>Mis pedidos</h1><div class="empty">Inicia sesión o regístrate mediante SYS para continuar.</div><button style="margin-top:12px" onclick="login()">Ingresar / registrarme</button>';return;}$('#app').innerHTML='<p class="note">Consultando pedidos…</p>';try{const os=await api('venPedidos',null,true);if(page!=='pedidos')return;$('#app').innerHTML='<h1>Mis pedidos</h1>'+(os.length?os.map(o=>'<section class="panel"><div class="row"><b>'+esc(o.folio)+'</b><span class="badge">'+esc(o.estado)+'</span></div>'+o.lineas.map(l=>'<div class="line"><span>'+l.cantidad+' × '+esc(l.titulo)+'</span><b>'+money(l.importeCentavos)+'</b></div>').join('')+'<p style="margin-top:13px"><b>Total: '+money(o.totalCentavos)+'</b> · '+esc(modalidades[o.modalidad]||o.modalidad)+'</p>'+deliverySummary(o.entrega)+(o.estadoEntrega?'<p class="badge">'+esc(o.estadoEntrega)+'</p>':'')+'</section>').join(''):'<div class="empty">Sin pedidos registrados.</div>')+'<section class="panel"><h2>Compras directas</h2><div id="buyerHistory"></div><button id="buyerHistoryMore" hidden onclick="loadBuyerHistory(false)">Ver anteriores</button></section>';await loadBuyerHistory(true)}catch(e){error(e)}}
-function account(){$('#app').innerHTML='<h1>Mi cuenta</h1>'+(canOperate()?'<section class="panel"><h2>'+esc(identity.nombre||'Cliente')+'</h2><p>'+esc(identity.nombreEO)+' · '+esc(identity.codigoCliente)+'</p>'+(identity.codigoCliente?'<button onclick="showMyQR(this)" type="button" aria-haspopup="dialog">Mostrar QR de comprador</button>':'')+'</section>':'<div class="empty">Utiliza tu cuenta SCaD para registrarte como USU de un comercio.</div><button style="margin-top:13px" onclick="login()">Ingresar / registrarme</button>')+'<div class="note" style="margin-top:14px">Los beneficios de tus compras directas se consultan en Mis pedidos. El canje de recompensas aún no está habilitado.</div>'}
+function account(){
+ const code=canOperate()&&commercialCode(identity.codigoComercial)?identity.codigoComercial:'';
+ $('#app').innerHTML='<h1>Mi cuenta</h1>'+(canOperate()?'<section class="panel"><h2>'+esc(identity.nombre||'Cliente')+'</h2><p>'+esc(identity.nombreEO)+'</p>'+(code?'<p class="buyer-account-code">'+esc(code)+'</p><button onclick="showMyQR(this)" type="button" aria-haspopup="dialog">Mostrar QR de comprador</button>':'<p class="delivery-helper">Código comercial no disponible.</p>')+'</section>':'<div class="empty">Utiliza tu cuenta SCaD para registrarte como USU de un comercio.</div><button style="margin-top:13px" onclick="login()">Ingresar / registrarme</button>')+'<div class="note" style="margin-top:14px">Los beneficios de tus compras directas se consultan en Mis pedidos. El canje de recompensas aún no está habilitado.</div>';
+}
+
 $('#modal').oncancel=e=>{e.preventDefault();closeCart();};
 // Venta directa: toda autorización y precios se validan de nuevo en el servidor.
 const canSell=()=>canOperate()&&identity.puedeVender===true;
@@ -532,9 +539,11 @@ async function loadBuyerHistory(reset){
  try{const r=await pdvRequest('misCompras',{cursor:buyerHistoryCursor});if(page!=='pedidos')return;if(reset)$('#buyerHistory').innerHTML='';$('#buyerHistory').innerHTML+=r.ventas.map(v=>saleRecord(v,true)).join('')||'<p class="note">No hay compras directas en este tramo del historial.</p>';buyerHistoryCursor=r.siguiente;$('#buyerHistoryMore').hidden=!buyerHistoryCursor;}
  catch(e){if(page==='pedidos')$('#buyerHistory').textContent=e.message;}
 }
-// Diálogo independiente del checkout: nunca contiene una credencial SYS.
+// Credencial permanente recibida del contexto SYS verificado, no se calcula en cliente.
+const commercialCode=value=>typeof value==='string'&&/^[0-9]{3,22}-[0-9]{4,22}-[A-Z]{3}$/.test(value);
+const legacyQR=value=>typeof value==='string'&&/^V1[.]([A-F0-9]{10})[.]([0-9a-z]{5,8})[.]([A-Za-z0-9_-]{16})$/.test(value);
 function closeBuyerQR(focus=true){
- const d=$('#buyerQRModal');qrDisplaySequence++;clearTimeout(qrExpiryTimer);qrExpiryTimer=null;qrOwner='';
+ const d=$('#buyerQRModal');qrOwner='';
  if(d.open)d.close();d.innerHTML='';
  const target=qrFocus;qrFocus=null;if(focus)target?.focus?.();
 }
@@ -546,21 +555,13 @@ buyerQRDialog.onclick=e=>{
  const r=buyerQRDialog.getBoundingClientRect();
  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeBuyerQR();
 };
-async function showMyQR(trigger){
- if(!canOperate()||!identity.codigoCliente)return;
- stopQRScanner();const d=buyerQRDialog,epoch=sessionEpoch,sequence=++qrDisplaySequence;
- clearTimeout(qrExpiryTimer);qrOwner=identity.codigoCliente;
- if(!d.open)qrFocus=trigger||$('#identity');
- d.innerHTML='<div class="row"><h2 id="buyerQRTitle">Mi QR</h2><button class="secondary" type="button" onclick="closeBuyerQR()" aria-label="Cerrar QR">Cerrar</button></div><div id="buyerQR" class="qr-identity" role="status">Generando QR…</div><button class="secondary" type="button" onclick="showMyQR()">Generar nuevo QR</button>';
+function showMyQR(trigger){
+ if(!canOperate()||!commercialCode(identity.codigoComercial))return;
+ cancelBuyerQRScan();const d=buyerQRDialog;qrOwner=identity.codigoComercial;
+ if(!d.open)qrFocus=trigger||$('#identityQR');
+ const matrix=qrMatrix(qrOwner);const path=matrix.flatMap((row,y)=>row.map((v,x)=>v?'M'+(x+4)+' '+(y+4)+'h1v1h-1z':'')).join('');
+ d.innerHTML='<div class="row"><h2 id="buyerQRTitle">Mi QR</h2><button class="secondary" type="button" onclick="closeBuyerQR()" aria-label="Cerrar QR">Cerrar</button></div><div id="buyerQR" class="qr-identity"><svg role="img" aria-label="QR de identificación del comprador" viewBox="0 0 37 37" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges"><rect width="37" height="37" fill="white"/><path d="'+path+'" fill="black"/></svg><strong class="buyer-commercial-code">'+esc(qrOwner)+'</strong><p>Muéstralo al PDV o comparte tu código.</p></div>';
  if(!d.open)d.showModal();
- const valid=()=>d.open&&epoch===sessionEpoch&&sequence===qrDisplaySequence&&canOperate()&&qrOwner===identity.codigoCliente;
- try{
-  const r=await pdvRequest('miQR');if(!valid())return;
-  if(!Number.isFinite(r.expira)||r.expira<=Date.now())throw Error('El QR venció. Genera uno nuevo.');
-  const matrix=qrMatrix(r.codigo);const path=matrix.flatMap((row,y)=>row.map((v,x)=>v?'M'+(x+4)+' '+(y+4)+'h1v1h-1z':'')).join('');
-  $('#buyerQR').innerHTML='<svg role="img" aria-label="QR de identificación del comprador" viewBox="0 0 37 37" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges"><rect width="37" height="37" fill="white"/><path d="'+path+'" fill="black"/></svg><p>Muéstralo al PDV. Vigencia de hasta 3 minutos.</p><small>Código manual: '+esc(qrOwner)+'</small>';
-  qrExpiryTimer=setTimeout(()=>{if(valid())$('#buyerQR').textContent='El QR venció. Genera uno nuevo.';},Math.max(0,r.expira-Date.now()));
- }catch(e){if(valid())$('#buyerQR').textContent=e.message;}
 }
 // QR Model 2, versión 3-L, modo byte ASCII, máscara 0. 55 datos, 15 Reed–Solomon.
 function qrMatrix(value){
@@ -581,26 +582,67 @@ function qrMatrix(value){
  let k=0;for(let right=size-1;right>=1;right-=2){if(right===6)right=5;for(let z=0;z<size;z++){const y=((right+1)&2)===0?size-1-z:z;for(let j=0;j<2;j++){const x=right-j;if(!f[y][x]){const v=k<data.length*8?((data[k>>>3]>>>(7-(k&7)))&1):0;m[y][x]=!!(v^((x+y)%2===0));k++;}}}}
  return m;
 }
-function stopQRScanner(){scanGeneration++;if(scanStream){for(const track of scanStream.getTracks())track.stop();scanStream=null;}const video=$('#scanVideo');if(video){video.srcObject=null;video.hidden=true;}}
+function stopQRScanner(){
+ scanGeneration++;clearTimeout(scanTimer);scanTimer=null;
+ if(scanStream){for(const track of scanStream.getTracks())track.stop();scanStream=null;}
+ const video=$('#scanVideo'),cancel=$('#scanCancel');
+ if(video){video.srcObject=null;video.hidden=true;}if(cancel)cancel.hidden=true;
+}
+function cancelBuyerQRScan(){
+ const active=!!scanStream||($('#scanCancel')&&!$('#scanCancel').hidden);
+ stopQRScanner();if(active&&page==='venta'&&!directBuyer&&$('#buyerVerified'))$('#buyerVerified').textContent='Solicita al comprador su QR o introduce su código manual.';
+}
 function resetDirectUI(){stopQRScanner();directContextSequence++;directHistorySequence++;directView='venta';directHistoryBusy=false;directHistoryCursor=null;directBuyerMsg='';directCode='';}
 const atDirectSale=()=>canSell()&&page==='venta'&&directView==='venta';
 const modeAllowed=(mode,p=directPoint())=>!!p&&(mode==='GENERAL'?p.ventaGeneral!==false:mode==='REGISTRADO'?p.ventaRegistrado!==false:false);
 const buyerReady=()=>modeAllowed(directMode)&&(directMode==='GENERAL'||!!directBuyer);
+// Mismo motor jsQR 1.4.0 y lectura de fotogramas canvas de SCaD RESIDENCIAL.
+// Copia local versionada, se carga sólo al escanear; nunca se envían imágenes.
+function loadQRDecoder(){
+ if(typeof window.jsQR==='function')return Promise.resolve(window.jsQR);
+ if(decoderPromise)return decoderPromise;
+ decoderPromise=new Promise((resolve,reject)=>{
+  const script=document.createElement('script');script.src='vendor/jsQR-1.4.0.js';script.async=true;
+  let complete=false;
+  const finish=()=>{if(complete)return;complete=true;clearTimeout(timer);if(typeof window.jsQR==='function')resolve(window.jsQR);else{script.remove();reject(Error('El lector QR no pudo cargarse.'));}};
+  const timer=setTimeout(finish,12000);script.onload=finish;script.onerror=finish;document.head.appendChild(script);
+ }).catch(e=>{decoderPromise=null;throw e;});
+ return decoderPromise;
+}
 async function scanBuyerQR(){
  stopQRScanner();
  if(!atDirectSale()||directMode!=='REGISTRADO'||!modeAllowed(directMode)||directBusy||directPending)return;
  directBuyer=null;directCode='';directBuyerMsg='';renderDirect();
- const current=scanGeneration;
- if(typeof BarcodeDetector==='undefined'||!navigator.mediaDevices?.getUserMedia){directBuyerMsg='Escaneo no compatible con este navegador. Introduce el código manual del comprador.';renderDirect();return;}
+ const current=scanGeneration,valid=()=>current===scanGeneration&&atDirectSale()&&directMode==='REGISTRADO';
+ if(typeof navigator==='undefined'||!navigator.mediaDevices?.getUserMedia){directBuyerMsg='Cámara no disponible. Usa el código manual del comprador.';renderDirect();return;}
+ const cancel=$('#scanCancel'),status=$('#buyerVerified');cancel.hidden=false;status.textContent='Preparando lector QR…';
  try{
-  const formats=await BarcodeDetector.getSupportedFormats();if(current!==scanGeneration||!atDirectSale())return;
-  if(!formats.includes('qr_code'))throw Error('Escaneo QR no disponible');
+  const decode=await loadQRDecoder();if(!valid())return;
+  status.textContent='Solicitando cámara…';
   const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
-  if(current!==scanGeneration||!atDirectSale()){stream.getTracks().forEach(t=>t.stop());return;}
-  scanStream=stream;const video=$('#scanVideo');video.hidden=false;video.srcObject=stream;await video.play();
-  const detector=new BarcodeDetector({formats:['qr_code']});
-  const read=async()=>{if(current!==scanGeneration||!atDirectSale()||!scanStream)return;try{const found=await detector.detect(video);if(current!==scanGeneration||!atDirectSale())return;const code=found.find(x=>x.rawValue.startsWith('V1.'));if(code){stopQRScanner();await verifyDirectBuyer(code.rawValue);return;}}catch{}setTimeout(read,250);};read();
- }catch{if(current===scanGeneration&&atDirectSale()){stopQRScanner();directBuyerMsg='No fue posible leer el QR. Usa el código manual del comprador.';renderDirect();}}
+  if(!valid()){stream.getTracks().forEach(t=>t.stop());return;}
+  scanStream=stream;const video=$('#scanVideo');video.playsInline=true;video.muted=true;video.hidden=false;video.srcObject=stream;await video.play();if(!valid())return;
+  status.textContent='Coloca el QR del comprador frente a la cámara.';
+  const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true});
+  if(!ctx)throw Error('Lector no disponible.');
+  const read=()=>{
+   if(!valid()||!scanStream)return;
+   try{
+    if(video.readyState>=2&&video.videoWidth&&video.videoHeight){
+     canvas.width=Math.min(video.videoWidth,640);canvas.height=Math.round(video.videoHeight*canvas.width/video.videoWidth);
+     ctx.drawImage(video,0,0,canvas.width,canvas.height);
+     const d=ctx.getImageData(0,0,canvas.width,canvas.height),r=decode(d.data,d.width,d.height),raw=r?.data?.trim()||'';
+     if(raw){
+      // El nuevo código se comparte en formato humano; los anteriores sólo durante transición.
+      const code=legacyQR(raw)?raw:raw.toUpperCase();
+      if(commercialCode(code)||legacyQR(code)){stopQRScanner();void verifyDirectBuyer(code);return;}
+      status.textContent='QR no reconocido. Utiliza Mi QR del comprador.';
+     }
+    }
+    scanTimer=setTimeout(read,180);
+   }catch{if(valid()){stopQRScanner();directBuyerMsg='No fue posible leer el QR. Usa el código manual del comprador.';renderDirect();}}
+  };read();
+ }catch(e){if(valid()){stopQRScanner();directBuyerMsg=e.name==='NotAllowedError'?'Permiso de cámara denegado. Revisa los permisos de Safari o usa el código manual.':'Cámara o lector QR no disponible. Usa el código manual del comprador.';renderDirect();}}
 }
 function changeDirectView(view){
  if(!canSell()||page!=='venta'||directBusy||!['venta','stock','history'].includes(view))return;
@@ -644,7 +686,7 @@ function renderDirect(){
  if(!modeAllowed('GENERAL',p)&&!modeAllowed('REGISTRADO',p)){$('#app').innerHTML=heading+'<div class="note">La EO no habilitó tipos de venta para este PDV.</div>';return;}
  const methods=direct.mediosPagoDirecto||[],opts=directItems(),locked=directBusy?'disabled':'',ready=buyerReady();
  const buyer='<section class="panel pdv-panel"><h2>Comprador</h2><div class="pdv-buyer-options"><button type="button" onclick="setDirectMode(&quot;REGISTRADO&quot;)" aria-pressed="'+(directMode==='REGISTRADO')+'" class="'+(directMode==='REGISTRADO'?'':'secondary')+'" '+(!modeAllowed('REGISTRADO',p)||directBusy?'disabled':'')+'>Comprador registrado</button><button type="button" onclick="setDirectMode(&quot;GENERAL&quot;)" aria-pressed="'+(directMode==='GENERAL')+'" class="'+(directMode==='GENERAL'?'':'secondary')+'" '+(!modeAllowed('GENERAL',p)||directBusy?'disabled':'')+'>Público general</button></div>'+
- (directMode==='REGISTRADO'?'<div class="direct-buyer"><button class="secondary" type="button" onclick="scanBuyerQR()" '+locked+'>Escanear QR</button><input id="buyerCode" placeholder="Código manual" aria-label="Código del comprador" autocomplete="off" value="'+esc(directCode)+'" oninput="invalidateDirectBuyer(this.value)" '+locked+'><button class="secondary" type="button" onclick="verifyDirectBuyer($(&quot;#buyerCode&quot;).value)" '+locked+'>Verificar</button></div><video id="scanVideo" muted playsinline hidden></video><p id="buyerVerified" role="status">'+esc(directBuyer?('Identificado: '+directBuyer.nombre):directBuyerMsg||'Solicita al comprador su QR desde Mi QR.')+'</p>':directMode==='GENERAL'?'<small>Sin historial personal ni beneficios de fidelidad.</small>':'')+'</section>';
+ (directMode==='REGISTRADO'?'<div class="direct-buyer"><button class="secondary" type="button" onclick="scanBuyerQR()" '+locked+'>Escanear QR</button><input id="buyerCode" placeholder="021-0234-AKJ" aria-label="Código del comprador" autocomplete="off" value="'+esc(directCode)+'" oninput="invalidateDirectBuyer(this.value)" '+locked+'><button class="secondary" type="button" onclick="verifyDirectBuyer($(&quot;#buyerCode&quot;).value)" '+locked+'>Verificar</button></div><video id="scanVideo" muted playsinline hidden></video><button id="scanCancel" class="secondary" type="button" onclick="cancelBuyerQRScan()" hidden>Cerrar cámara</button><p id="buyerVerified" role="status">'+esc(directBuyer?('Identificado: '+directBuyer.nombre):directBuyerMsg||'Solicita al comprador su QR desde Mi QR.')+'</p>':directMode==='GENERAL'?'<small>Sin historial personal ni beneficios de fidelidad.</small>':'')+'</section>';
  const items='<section class="panel pdv-panel"><h2>Productos y servicios</h2><form class="direct-add" onsubmit="addDirectLine(event)"><select id="directItem" required aria-label="Artículo" '+(!ready||directBusy?'disabled':'')+'><option value="">Selecciona un artículo</option>'+opts.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.titulo)+' · '+money(x.precioCentavos)+(x.tipo==='PRODUCTO'?' · '+directQty(x.id)+' disp.':'')+'</option>').join('')+'</select><input id="directCount" type="number" min="1" max="100" value="1" required aria-label="Cantidad" '+(!ready||directBusy?'disabled':'')+'><button id="directAdd" '+(!opts.length||!ready||directBusy?'disabled':'')+'>Agregar</button></form>'+
  (directCart.length?directCart.map(l=>'<div class="line"><span>'+esc(l.cantidad)+' × '+esc(l.titulo)+'</span><b>'+money(l.unitario*l.cantidad)+'</b><button class="secondary" type="button" data-item="'+esc(l.id)+'" onclick="removeDirectLine(this.dataset.item)" '+locked+'>Quitar</button></div>').join(''):'')+'<h2>Total: '+money(directTotal())+'</h2></section>';
  const pay='<section class="panel pdv-panel"><h2>Pago recibido</h2>'+(methods.length?'<form onsubmit="confirmDirectSale(event)"><label>Medio de pago<select id="directMethod" required '+(!ready||!directCart.length||directBusy?'disabled':'')+'><option value="">Seleccionar</option>'+methods.map(x=>'<option value="'+esc(x)+'">'+esc(manualMethods[x]||x)+'</option>').join('')+'</select></label><label class="direct-check"><input type="checkbox" id="directPaid" required '+(!ready||!directCart.length||directBusy?'disabled':'')+'> Confirmo haber recibido el pago completo.</label><button id="directSubmit" '+(!ready||!directCart.length||directBusy?'disabled':'')+'>Registrar venta</button></form>':'<div class="note">La EO debe habilitar medios de pago recibidos en el panel.</div>')+'<p role="status">'+esc(directMsg)+'</p></section>';
@@ -666,8 +708,9 @@ async function verifyDirectBuyer(code){
  if(!atDirectSale()||directMode!=='REGISTRADO'||!modeAllowed(directMode)||directBusy||directPending||!code.trim())return;
  stopQRScanner();const epoch=sessionEpoch;directBusy=true;directBuyerMsg='Verificando comprador…';directBuyer=null;
  // Los QR temporales no se conservan en el campo manual.
- directCode=code.startsWith('V1.')?'':code.trim();renderDirect();
- try{const r=await pdvRequest('identificar',{codigoCliente:code.trim()});if(epoch===sessionEpoch&&atDirectSale()){directBuyer=r;directCode=r.codigoCliente;directBuyerMsg='';}}
+ code=code.trim();if(!legacyQR(code))code=code.toUpperCase();
+ directCode=legacyQR(code)?'':code;renderDirect();
+ try{const r=await pdvRequest('identificar',{codigoCliente:code.trim()});if(epoch===sessionEpoch&&atDirectSale()){directBuyer=r;directCode=r.codigoComercial||r.codigoCliente;directBuyerMsg='';}}
  catch(e){if(epoch===sessionEpoch)directBuyerMsg=e.message;}
  finally{if(epoch===sessionEpoch){directBusy=false;if(atDirectSale())renderDirect();}}
 }
